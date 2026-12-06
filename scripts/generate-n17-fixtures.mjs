@@ -2,10 +2,8 @@ import { createServer } from 'vite';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-// Н17.2: статические фикстуры прежней версии (save 18) заменяются новыми оплаченными
-// сценариями актуальной версии (прецедент upgrade-n15-fixtures.mjs). Сценарий — реальная
-// партия baseline 40 миров / seed 41 / campaignSeed 101 / current-ai / direct, сыгранная
-// настоящим AI-конвейером до контрольных точек перед ходами 199 и 200.
+// Н17.3: создаёт актуальные strict-save контрольные точки оплаченной партии
+// baseline 40 миров / seed 41 / campaignSeed 101 / current-ai / direct.
 const server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true, include: [] },
   server: { middlewareMode: true, watch: null, ws: false }, appType: 'custom' });
 try {
@@ -15,7 +13,7 @@ try {
     id: '40-41-current-ai-direct', worldCount: 40, mapSeed: 41, campaignSeed: 101,
     mirrored: false, schedule: 'current-ai', kind: 'paid', maxTurns: 200
   });
-  const outputDir = 'reports/2026-11-06/n17-2-state-platform/replays';
+  const outputDir = 'reports/2026-12-06/n17-3-encounter-policy/replays';
   await mkdir(outputDir, { recursive: true });
   const capture = async checkpointAt => {
     let captured;
@@ -36,7 +34,7 @@ try {
   if (first.conquest.session.schedule.activeIndex !== 0) throw new Error('Ход 199 должен принадлежать первому участнику');
   await writeFile(join(outputDir, '40-41-current-ai-direct.before-199.save.json'), before199 + '\n');
   await writeFile(join(outputDir, '40-41-current-ai-direct.before-200.save.json'), before200 + '\n');
-  console.log(`fixtures written to ${outputDir} (schema 19, turns 199/200)`);
+  console.log(`fixtures written to ${outputDir} (schema 19, rules 16, turns 199/200)`);
   process.exitCode = 0;
 } catch (error) {
   console.error(error);

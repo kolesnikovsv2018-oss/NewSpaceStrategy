@@ -215,6 +215,7 @@ it('resolves arrival, captures, removes lost groups and cannot apply a stale end
   const result = executeConquestCommand(state, command);
   if (!result.ok) throw new Error(result.message);
   expect(result.state.battles).toHaveLength(1);
+  expect(result.state.battles[0].participants.map(ship => ship.factionId)).toEqual(['player-01', 'player-02']);
   expect(executeConquestCommand(state, command)).toEqual(result);
   expect(executeConquestCommand(result.state, command).ok).toBe(false);
   expect(decodeConquestSave(encodeConquestSave(result.state))).toEqual(result.state);
@@ -230,15 +231,32 @@ it('validates before storage access and preserves previous bytes on write failur
   expect(() => decodeConquestSave(before.replace('"schemaVersion":19', '"schemaVersion":999'))).toThrow();
 });
 
+it('requires each saved battle report to describe exactly one two-participant pair', () => {
+  const state = createConquest();
+  state.session.schedule = { ...state.session.schedule, activeIndex: 1, turn: 2, revision: 1 };
+  state.lastBattleId = 1;
+  const report = { id: 1, tacticalRules: 'design-combat-v1' as const, turn: 1, systemId: 'eden' as const,
+    winner: null, timedOut: true, participants: [{ id: 1, factionId: 'player-01' as const },
+      { id: 2, factionId: 'player-02' as const }], destroyed: [] };
+  state.battles = [report];
+  expect(conquestSchema.parse(state).battles).toEqual([report]);
+  state.battles[0].participants.push({ id: 3, factionId: 'player-03' });
+  expect(() => conquestSchema.parse(state)).toThrow();
+});
+
 it('accepts only the current conquest save and requires explicit battle policy', () => {
   const current = createConquest();
   const currentEnvelope = JSON.parse(encodeConquestSave(current));
-  expect(currentEnvelope).toMatchObject({ schemaVersion: 19, rulesVersion: 15,
-    conquest: { battlePolicy: 'campaign-v2', researchTree: { version: 11 } } });
+  expect(currentEnvelope).toMatchObject({ schemaVersion: 19, rulesVersion: 16,
+    conquest: { encounterPolicy: 'conquest-encounters-v2', battlePolicy: 'campaign-v2', researchTree: { version: 11 } } });
   expect(decodeConquestSave(JSON.stringify(currentEnvelope))).toEqual(current);
+  expect(() => conquestSchema.parse({ ...current, encounterPolicy: 'future-encounters' })).toThrow();
+  const { encounterPolicy: _encounterPolicy, ...missingEncounterPolicy } = current;
+  expect(() => conquestSchema.parse(missingEncounterPolicy)).toThrow();
   const { battlePolicy: _battlePolicy, ...oldState } = current;
   const oldEnvelope = { ...currentEnvelope, conquest: oldState };
   expect(() => decodeConquestSave(JSON.stringify(oldEnvelope))).toThrow();
+  expect(() => decodeConquestSave(JSON.stringify({ ...currentEnvelope, rulesVersion: 15 }))).toThrow();
   for (const schemaVersion of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]) {
     expect(() => decodeConquestSave(JSON.stringify({ ...currentEnvelope, schemaVersion }))).toThrow();
   }

@@ -72,8 +72,14 @@ export interface ConquestTurnReceipt {
 const battleReportSchema = z.object({ id: z.number().int().positive().max(MAX_TURN), turn: z.number().int().positive().max(MAX_TURN),
   tacticalRules: z.literal('design-combat-v1'),
   systemId: systemIdSchema, winner: participantIdSchema.nullable(), timedOut: z.boolean(),
-  participants: z.array(z.object({ id: z.number().int().positive(), factionId: participantIdSchema }).strict()).max(200),
-  destroyed: z.array(z.number().int().positive()).max(200) }).strict();
+  participants: z.array(z.object({ id: z.number().int().positive(), factionId: participantIdSchema }).strict()).min(2).max(200),
+  destroyed: z.array(z.number().int().positive()).max(200) }).strict().superRefine((battle, context) => {
+    const participants = new Set(battle.participants.map(ship => ship.factionId));
+    if (participants.size !== 2 || new Set(battle.participants.map(ship => ship.id)).size !== battle.participants.length ||
+      (battle.winner !== null && !participants.has(battle.winner))) {
+      context.addIssue({ code: z.ZodIssueCode.custom, message: 'Отчёт боя должен описывать одну фактическую пару' });
+    }
+  });
 export const participantMetadataSchema = z.object({
   id: participantIdSchema,
   name: z.string().min(1).max(80),
@@ -83,6 +89,7 @@ export type ParticipantMetadata = z.infer<typeof participantMetadataSchema>;
 
 export const conquestSchema = z.object({
   scenario: z.literal('conquest-v1'), victory: conquestVictorySchema, control: conquestControlSchema,
+  encounterPolicy: z.literal('conquest-encounters-v2'),
   battlePolicy: conquestBattlePolicySchema,
   tacticalRules: z.literal('design-combat-v1'),
   participants: z.array(participantMetadataSchema).min(2).max(MAX_PARTICIPANTS),
@@ -201,6 +208,7 @@ export const conquestSchema = z.object({
   if (new Set(state.battles.map(battle => battle.id)).size !== state.battles.length || state.battles.some(battle =>
     !state.session.galaxy.systems.some(system => system.id === battle.systemId) ||
     battle.id > state.lastBattleId || battle.turn >= state.session.schedule.turn ||
+    battle.participants.some(ship => !participants.includes(ship.factionId)) ||
     new Set(battle.participants.map(ship => ship.id)).size !== battle.participants.length ||
     new Set(battle.destroyed).size !== battle.destroyed.length ||
     battle.destroyed.some(id => !battle.participants.some(ship => ship.id === id)))) fail();
@@ -336,7 +344,7 @@ export function createConquest(control: unknown = { mode: 'local' }, tree: unkno
   rules.effects = rules.effects.filter(effect => isColonyEffect(effect) && references.has(effect.id));
   rules.treeId = researchTree.id;
   return conquestSchema.parse({ scenario: 'conquest-v1', victory: { kind: 'all-planets-v1' }, control,
-    battlePolicy: 'campaign-v2', tacticalRules: 'design-combat-v1',
+    encounterPolicy: 'conquest-encounters-v2', battlePolicy: 'campaign-v2', tacticalRules: 'design-combat-v1',
     participants: participants.map((participant, index) => ({ id: participant.id, name: participant.name, color: getParticipantColor(index) })),
     session, rules, population, environment, surveys,
     colonyOutput: createConquestColonyOutputState(session.galaxy, population, participants.map(p => p.id)),
@@ -547,29 +555,31 @@ function diplomacySideOf(participant: ParticipantId, state: Conquest): Diplomacy
 function settleEncounters(state: Conquest, turn: number): BattleFrame[] | undefined {
   let frames: BattleFrame[] | undefined;
   for (const definition of getGalaxyDefinition(state.session.galaxy).systems) {
-    let present = state.session.ships.filter(ship => !ship.transit && ship.systemId === definition.id);
+    const present = state.session.ships.filter(ship => !ship.transit && ship.systemId === definition.id);
     if (new Set(present.map(ship => ship.factionId)).size > 1) {
       if (hasActiveArmistice(state.diplomacy)) continue;
-      if (state.lastBattleId === MAX_TURN) throw new ConquestRuleError('Достигнут предел идентификаторов боёв');
       const seed = ((state.seed ^ Math.imul(turn, 2654435761) ^ (state.lastBattleId + 1)) >>> 0) || 1;
       const result = resolveConquestBattle(present, state.operations, seed, state.battlePolicy);
       frames = result.frames;
-      if (!state.diplomacy.war) recordPeaceBattle(state.diplomacy, diplomacySideOf(present[0].factionId, state));
-      state.battles.push({ id: ++state.lastBattleId, tacticalRules: 'design-combat-v1', turn, systemId: definition.id, winner: result.winner,
-        timedOut: result.timedOut, participants: present.map(ship => ({ id: ship.id, factionId: ship.factionId })), destroyed: result.destroyed });
-      state.battles = state.battles.slice(-12);
+      for (const pair of result.pairs) {
+        if (state.lastBattleId === MAX_TURN) throw new ConquestRuleError('Достигнут предел идентификаторов боёв');
+        if (!state.diplomacy.war) recordPeaceBattle(state.diplomacy, diplomacySideOf(pair.participants[0].factionId, state));
+        state.battles.push({ id: ++state.lastBattleId, tacticalRules: 'design-combat-v1', turn, systemId: definition.id,
+          winner: pair.winner, timedOut: pair.timedOut, participants: pair.participants, destroyed: pair.destroyed });
+        state.battles = state.battles.slice(-12);
+      }
       state.session.ships = state.session.ships.filter(ship => !result.destroyed.includes(ship.id));
       for (const id of result.destroyed) delete state.operations[String(id)];
       for (const survivor of result.survivors) state.operations[String(survivor.id)] = survivor.operational;
       for (const fleet of state.session.fleets.items) fleet.shipIds = fleet.shipIds.filter(id => !result.destroyed.includes(id));
       state.session.fleets.items = state.session.fleets.items.filter(fleet => fleet.shipIds.length >= 2);
-      present = state.session.ships.filter(ship => !ship.transit && ship.systemId === definition.id);
     }
-    const sides = new Set(present.map(ship => ship.factionId));
-    if (getEnvironmentType(state.environment, definition.id) !== 'barren' && sides.size === 1 && present.some(armed) &&
+    const presentAfterEncounters = state.session.ships.filter(ship => !ship.transit && ship.systemId === definition.id);
+    const sides = new Set(presentAfterEncounters.map(ship => ship.factionId));
+    if (getEnvironmentType(state.environment, definition.id) !== 'barren' && sides.size === 1 && presentAfterEncounters.some(armed) &&
       state.session.galaxy.systems.find(system => system.id === definition.id)!.ownerId !== null) {
       if (hasActiveArmistice(state.diplomacy)) continue;
-      const owner = present[0].factionId;
+      const owner = presentAfterEncounters[0].factionId;
       const system = state.session.galaxy.systems.find(item => item.id === definition.id)!;
       const previousOwner = system.ownerId;
       system.ownerId = owner;

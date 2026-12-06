@@ -46,7 +46,7 @@
 |---|---|---|
 | Н17.1 ✅ | Утверждённый контракт: `docs/CAMPAIGN_MULTI_FACTION.md` + этот план; только docs/plans/reports; [отчёт](n17/03-n17-1-campaign-contract.md) | Н05, Н16 |
 | Н17.2 | Платформа состояния: `player-NN`, records по участникам, модуль расписания, control-схема `campaign`, авторизация, bump save; игровая граница остаётся P=2 | Н17.1 |
-| Н17.3 | `conquest-encounters-v2`: pairwise-бои реальным BattleManager, RNG-стримы по stable IDs, обобщённые отчёты и захват | Н17.2 |
+| Н17.3 ✅ | `conquest-encounters-v2`: pairwise-бои реальным BattleManager, RNG-стримы по stable IDs, обобщённые отчёты и захват; один проход пар, timeout не победа и не повтор в том же encounter ([отчёт](../2026-12-06/02-n17-3-encounter-policy.md)) | Н17.2 |
 | Н17.4 | Дипломатия на пары: per-pair состояние, явный получатель, круг расписания, treaty gate по парам; bump согласно факту | Н17.2, Н17.3 |
 | Н17.5 | Последовательность AI: один bounded пакет, captured cancellable ticket, takeover/observers | Н17.2 |
 | Н17.6 | Включение P 2..max end-to-end: старт UI, worldCount ≥ 3×P, elimination/skip, цвета metadata, save/load P=2/3/max | Н17.2–Н17.5 |
@@ -65,8 +65,8 @@ save/load работают, tests/typecheck/build зелёные); диапаз�
 | Elimination/skip/last faction/переход round и истечение договора; ни один load не запускает scheduler | ✔ skip/round | | ✔ сроки без застревания | ✔ load без scheduler | ✔ end-to-end | ✔ | ✔ |
 | Человек не командует чужим AI; observers не меняют active/control | ✔ авторизация | | | ✔ | ✔ | | ✔ |
 | Own-only проекты/оборудование; каталоги без смешивания; caps per faction и globally без «×2» | ✔ records/caps | | | | ✔ UI | ✔ caps | ✔ |
-| Три стороны в системе: разные treaty графы, уничтожение/timeout, losses/operations/groups, один легальный capture | | ✔ pairwise | ✔ treaty per pair | | ✔ end-to-end | ✔ | ✔ |
-| Перестановки массивов и зеркальные старты — стабильность policy/streams | | ✔ перестановки | | | | ✔ зеркала | ✔ |
+| Три стороны в системе: разные treaty графы, уничтожение/timeout, losses/operations/groups, один легальный capture | | ✔ pairwise/timeout | ✔ treaty per pair | | ✔ end-to-end | ✔ | ✔ |
+| Перестановки массивов и зеркальные старты — стабильность policy/streams | | ✔ перестановки/ID | | | | ✔ зеркала | ✔ |
 | Save/load на каждом участнике/в пути/перед встречей = следующий oracle; browser local+несколько AI | ✔ round-trip | | | ✔ ticket/save | ✔ multi-AI | ✔ | ✔ |
 | Генерация/start/save/load P=2/3/max: дома и 2 цели каждого участника; отказ записи/отмена; load не читает latest-map | | | | | ✔ | | ✔ |
 | Контроль Д16 после Н17: диагностика без blue/red/parity, ownEnds, все участники/расписание без starvation | | | | | | ✔ | ✔ |

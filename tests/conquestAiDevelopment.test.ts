@@ -9,8 +9,7 @@ import { createColonizerDesign } from '../src/domain/civilianPresets';
 import { workCommand as apply } from './fixtures/colonyWork';
 import { activeOf } from './fixtures/conquestSides';
 
-// Н17.2: статические фикстуры прежних версий заменены новыми оплаченными сценариями
-// актуальной версии 19/15 (прецедент upgrade-n15-fixtures.mjs); сценарий 40 миров seed 41
+// Н17.3: актуальные оплаченные контрольные точки версии 19/16; сценарий 40 миров seed 41
 // сыгран настоящим AI-конвейером до контрольных точек перед ходами 199 и 200.
 function completedResearch(state: Conquest, faction: 'player-01' | 'player-02'): Conquest {
   state.research[faction].completed = state.researchTree.nodes.map(node => node.id);
@@ -36,7 +35,7 @@ function plan(state: Conquest) {
 
 function paidCheckpoint(turn: 199 | 200): Conquest {
   return decodeConquestSave(readFileSync(
-    `reports/2026-11-06/n17-2-state-platform/replays/40-41-current-ai-direct.before-${turn}.save.json`, 'utf8'));
+    `reports/2026-12-06/n17-3-encounter-policy/replays/40-41-current-ai-direct.before-${turn}.save.json`, 'utf8'));
 }
 
 describe('AI development under the existing turn budget', () => {

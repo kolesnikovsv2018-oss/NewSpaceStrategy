@@ -21,20 +21,19 @@ export interface ConquestBattleResult {
   destroyed: number[];
   survivors: { id: number; operational: OperationalState }[];
   frames: BattleFrame[];
+  pairs: {
+    winner: ParticipantId | null;
+    timedOut: boolean;
+    destroyed: number[];
+    participants: { id: number; factionId: ParticipantId }[];
+  }[];
 }
 
-export function resolveConquestBattle(input: CampaignShip[], operations: Record<string, OperationalState>, seed: number,
-  policy: 'campaign-v1' | 'campaign-v2' = 'campaign-v1'): ConquestBattleResult {
-  if (policy !== 'campaign-v1' && policy !== 'campaign-v2') throw new Error('Неподдерживаемая боевая policy');
-  const ships = conquestShipsSchema.parse(input).sort((left, right) => left.id - right.id);
+function resolvePair(ships: CampaignShip[], operations: Record<string, OperationalState>, seed: number,
+  policy: 'campaign-v1' | 'campaign-v2'): Omit<ConquestBattleResult, 'pairs'> {
   const legacyRandom = createSeededRandom(seed);
-  if (!ships.length || ships.some(ship => ship.transit || ship.systemId !== ships[0].systemId)) throw new Error('Недопустимые участники боя');
-  // Стороны боя — различающиеся участники по стабильным ID; порядок сторон по возрастанию ID
-  // совпадает с порядком расписания (номера `player-NN` дополнены нулями).
   const sides = [...new Set(ships.map(ship => ship.factionId))].sort() as ParticipantId[];
-  // Внутренние тактические метки сторон боя (левый/правый фланг и имена потоков RNG) сохраняют
-  // позиционные значения 'blue'/'red', чтобы результаты P=2 остались бит-в-бит принятыми;
-  // они не являются идентичностью участников и не попадают в отчёты (Н17.3 пересмотрит стримы).
+  if (sides.length !== 2) throw new Error('Для тактического боя нужны ровно два участника');
   const sideLabel = (index: number): 'blue' | 'red' => index === 0 ? 'blue' : 'red';
   const sideIndexOf = new Map(sides.map((id, index) => [id, index]));
   const factionRanks = new Map<ParticipantId, number>();
@@ -47,7 +46,7 @@ export function resolveConquestBattle(input: CampaignShip[], operations: Record<
     const operational = readOperationalState(operations[String(ship.id)], ship.design);
     const armed = ship.design.slots.some(slot => slot.component?.kind === 'beam' || slot.component?.kind === 'projectile');
     const random = policy === 'campaign-v2'
-      ? createSeededRandomStream(seed, `campaign-ship:${sideLabel(sideIndexOf.get(ship.factionId)!)}:${ship.id}`)
+      ? createSeededRandomStream(seed, `campaign-ship:${ship.factionId}:${ship.id}`)
       : legacyRandom;
     const model = new DesignedShip(ship.design, ship.factionId, armed ? 'battle' : 'flight',
       { id: `campaign-${ship.id}`, random, operational });
@@ -56,7 +55,7 @@ export function resolveConquestBattle(input: CampaignShip[], operations: Record<
     return model;
   });
   const firstSideIndex = policy === 'campaign-v2'
-    ? createSeededRandomStream(seed, 'initiative')() < 0.5 ? 0 : 1
+    ? createSeededRandomStream(seed, `initiative:${sides[0]}:${sides[1]}`)() < 0.5 ? 0 : 1
     : undefined;
   const manager = new BattleManager({
     factions: sides.map((id, index) => ({ id, name: sideLabel(index), color: index === 0 ? 0x44bbff : 0xff6655,
@@ -94,5 +93,59 @@ export function resolveConquestBattle(input: CampaignShip[], operations: Record<
       operational: { hull: model.combatStats.currentHull, ammunition: model.getWeaponState().flatMap(weapon =>
         weapon.ammo === null ? [] : [{ slotId: weapon.slotId, amount: weapon.ammo }]) } }]),
     frames
+  };
+}
+
+export function resolveConquestBattle(input: CampaignShip[], operations: Record<string, OperationalState>, seed: number,
+  policy: 'campaign-v1' | 'campaign-v2' = 'campaign-v1'): ConquestBattleResult {
+  if (policy !== 'campaign-v1' && policy !== 'campaign-v2') throw new Error('Неподдерживаемая боевая policy');
+  const ships = conquestShipsSchema.parse(input).sort((left, right) => left.id - right.id);
+  if (!ships.length || ships.some(ship => ship.transit || ship.systemId !== ships[0].systemId)) {
+    throw new Error('Недопустимые участники боя');
+  }
+  const currentShips = new Map(ships.map(ship => [ship.id, ship]));
+  const currentOperations = new Map(ships.map(ship =>
+    [ship.id, readOperationalState(operations[String(ship.id)], ship.design)]));
+  const factions = [...new Set(ships.map(ship => ship.factionId))].sort() as ParticipantId[];
+  const pairs: ConquestBattleResult['pairs'] = [];
+  const destroyed: number[] = [];
+  let frames: BattleFrame[] = [];
+
+  for (let first = 0; first < factions.length; first += 1) {
+    for (let second = first + 1; second < factions.length; second += 1) {
+      const pairShips = [...currentShips.values()].filter(ship =>
+        ship.factionId === factions[first] || ship.factionId === factions[second]);
+      if (!pairShips.some(ship => ship.factionId === factions[first]) ||
+        !pairShips.some(ship => ship.factionId === factions[second])) continue;
+
+      const pairSeed = Math.floor(createSeededRandomStream(seed,
+        `encounter-pair:${factions[first]}:${factions[second]}`)() * 0xffffffff) + 1;
+      const pairOperations = Object.fromEntries(pairShips.map(ship => [String(ship.id), currentOperations.get(ship.id)!]));
+      const result = resolvePair(pairShips, pairOperations, pairSeed, policy);
+      const participants = pairShips.map(ship => ({ id: ship.id, factionId: ship.factionId }));
+      pairs.push({ winner: result.winner, timedOut: result.timedOut, destroyed: result.destroyed, participants });
+      destroyed.push(...result.destroyed);
+      for (const id of result.destroyed) {
+        currentShips.delete(id);
+        currentOperations.delete(id);
+      }
+      for (const survivor of result.survivors) currentOperations.set(survivor.id, survivor.operational);
+      frames = result.frames;
+    }
+  }
+
+  const survivors = [...currentShips.values()].sort((left, right) => left.id - right.id).map(ship => ({
+    id: ship.id,
+    operational: currentOperations.get(ship.id)!
+  }));
+  const remainingFactions = [...new Set([...currentShips.values()].map(ship => ship.factionId))];
+  return {
+    tacticalRules: 'design-combat-v1',
+    winner: remainingFactions.length === 1 ? remainingFactions[0] : null,
+    timedOut: pairs.some(pair => pair.timedOut),
+    destroyed: destroyed.sort((left, right) => left - right),
+    survivors,
+    frames,
+    pairs
   };
 }

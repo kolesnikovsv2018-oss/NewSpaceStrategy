@@ -24,7 +24,7 @@ it('resolves reproducibly through real tactics without wall clock, global RNG or
   } finally { clock.mockRestore(); random.mockRestore(); }
 });
 
-it('uses seeded initiative, per-ship streams and symmetric placement for campaign-v2', () => {
+it('uses ID-bound initiative, per-ship streams and symmetric placement for campaign-v2', () => {
   const design = createDesign('fighter', true);
   const ships: CampaignShip[] = [
     { id: 1, factionId: 'player-01', systemId: 'eden', design, fuel: 2 },
@@ -38,6 +38,31 @@ it('uses seeded initiative, per-ship streams and symmetric placement for campaig
   expect(resolveConquestBattle([...ships].reverse(), operations, 0x9e3779b9, 'campaign-v2')).toEqual(result);
   expect(result.frames[0].ships.filter(ship => ship.factionId === 'player-01').map(ship => ship.y)).toEqual([100, 105]);
   expect(result.frames[0].ships.filter(ship => ship.factionId === 'player-02').map(ship => ship.y)).toEqual([100, 105]);
+});
+
+it('resolves one ordered pairwise pass for three participants, continuing after timeouts', () => {
+  const design = createDesign('fighter', true);
+  design.slots.find(slot => slot.id === 'beam_1')!.component = null;
+  const ships: CampaignShip[] = [
+    { id: 3, factionId: 'player-03', systemId: 'eden', design, fuel: 2 },
+    { id: 1, factionId: 'player-01', systemId: 'eden', design, fuel: 2 },
+    { id: 2, factionId: 'player-02', systemId: 'eden', design, fuel: 2 }
+  ];
+  const operations = Object.fromEntries(ships.map(ship => [String(ship.id), createOperationalState(ship.design)]));
+  const before = structuredClone(operations);
+  const result = resolveConquestBattle(ships, operations, 123, 'campaign-v2');
+  const reversed = resolveConquestBattle([...ships].reverse(), operations, 123, 'campaign-v2');
+
+  expect(result).toEqual(reversed);
+  expect(result.pairs.map(pair => pair.participants.map(ship => ship.factionId))).toEqual([
+    ['player-01', 'player-02'], ['player-01', 'player-03'], ['player-02', 'player-03']
+  ]);
+  expect(result.pairs.every(pair => pair.timedOut && pair.winner === null && pair.destroyed.length === 0)).toBe(true);
+  expect(result.winner).toBeNull();
+  expect(result.timedOut).toBe(true);
+  expect(result.survivors.map(ship => ship.id)).toEqual([1, 2, 3]);
+  expect(operations).toEqual(before);
+  expect(result.frames.at(-1)?.ships.map(ship => ship.factionId)).toEqual(['player-02', 'player-03']);
 });
 
 it('avoids a fixed blue-first outcome across dispersed seeds and both hull states', () => {
