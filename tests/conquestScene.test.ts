@@ -869,11 +869,13 @@ it('pauses a pending AI ticket when the campaign editor opens and does not resum
   test.events.emit('shutdown');
 });
 
-it('starts only after saving the selected generated map and displays two locked participants', () => {
+it('starts only after saving the selected generated map and exposes the 2..8 participant selector', () => {
   const test = fixture(new Map(), false);
   expect(test.owner.state).toBeUndefined();
   expect(test.write).not.toHaveBeenCalled();
-  expect(test.find('conquest-participants').input.enabled).toBe(false);
+  expect(test.find('conquest-participants').text).toBe('Участники: 2');
+  expect(test.find('conquest-participants-minus').input.enabled).toBe(true);
+  expect(test.find('conquest-participants-plus').input.enabled).toBe(true);
   expect(test.find('conquest-world-count').text).toBe('Миров: 40');
   test.click('conquest-worlds-plus'); test.click('conquest-worlds-minus-ten');
   vi.spyOn(browserGenerator, 'createGalaxySeed').mockReturnValue(12345);
@@ -902,6 +904,44 @@ it('bounds world count and cancel never generates or writes', () => {
   test.click('conquest-new-cancel');
   expect(generate).not.toHaveBeenCalled(); expect(test.write).not.toHaveBeenCalled();
   expect(test.owner.state).toEqual(before);
+  test.events.emit('shutdown');
+});
+
+it.each([3, 8])('starts P=%i from the browser with per-participant homes and targets', participantCount => {
+  const test = fixture(new Map(), false);
+  for (let index = 0; index < participantCount - 2; index++) test.click('conquest-participants-plus');
+  vi.spyOn(browserGenerator, 'createGalaxySeed').mockReturnValue(12345);
+  test.click('conquest-new-local');
+  expect(test.owner.state.session.schedule.order).toHaveLength(participantCount);
+  expect(test.owner.state.participants).toHaveLength(participantCount);
+  expect(test.owner.state.participants.map(participant => participant.id)).toEqual(
+    test.owner.state.session.schedule.order);
+  expect(test.owner.state.session.galaxy.systems).toHaveLength(40);
+  expect(test.owner.state.seed).toBe(12345);
+  test.events.emit('shutdown');
+});
+
+it('saves and loads P=3 without generation or latest-map access', () => {
+  const test = fixture(new Map(), false);
+  test.click('conquest-participants-plus');
+  vi.spyOn(browserGenerator, 'createGalaxySeed').mockReturnValue(12345);
+  test.click('conquest-new-local');
+  const saved = structuredClone(test.owner.state);
+  test.click('conquest-save');
+  test.click('conquest-confirm');
+  test.click('conquest-new');
+  test.click('conquest-new-local');
+  const latest = test.storage.get(LocalGalaxyMapRepository.STORAGE_KEY);
+  const generate = vi.spyOn(browserGenerator, 'generateBrowserGalaxy');
+  test.read.mockClear();
+  test.write.mockClear();
+  test.click('conquest-load');
+  test.click('conquest-confirm');
+  expect(test.owner.state).toEqual(saved);
+  expect(test.owner.state.session.schedule.order).toEqual(['player-01', 'player-02', 'player-03']);
+  expect(generate).not.toHaveBeenCalled();
+  expect(test.write).not.toHaveBeenCalled();
+  expect(test.storage.get(LocalGalaxyMapRepository.STORAGE_KEY)).toBe(latest);
   test.events.emit('shutdown');
 });
 

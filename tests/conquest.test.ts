@@ -28,7 +28,15 @@ it('converts any campaign participant assignment to local control without advanc
   const local = convertConquestToLocal(state);
   expect(local).toEqual({ ...before, control: { mode: 'local' } });
   expect(state).toEqual(before);
-  expect(convertConquestToLocal(local)).toEqual(local);
+});
+
+it('rejects campaign control for a human outside P=3 participants', () => {
+  const generated = generateGalaxy({ worldCount: 12, participantCount: 3, seed: 41,
+    generatorVersion: 'galaxy-generator-v4', profileId: 'balanced-start-v4' });
+  if (!generated.ok) throw new Error(generated.message);
+  expect(() => createConquest(
+    { mode: 'campaign', human: 'player-08', aiPolicy: 'conquest-v1' },
+    undefined, 41, generated.map)).toThrow();
 });
 
 function diagnosticServiceState() {

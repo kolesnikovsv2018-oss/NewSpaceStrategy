@@ -12,7 +12,7 @@ import type { BattleFrame } from '../domain/conquestBattle';
 import { getCampaignParticipants, type ParticipantId, type SystemId } from '../domain/campaign';
 import { getActiveParticipant } from '../domain/campaignSchedule';
 import { getConquestAiTurnSegment } from '../domain/campaignControl';
-import { MAX_GALAXY_WORLDS } from '../domain/galaxyMap';
+import { MAX_GALAXY_WORLDS, MIN_PARTICIPANTS, MAX_PARTICIPANTS } from '../domain/galaxyMap';
 import type { DiplomacyProposal } from '../domain/campaignDiplomacy';
 import { generateBrowserGalaxy, createGalaxySeed } from '../utils/BrowserGalaxyGenerator';
 import { LocalGalaxyMapRepository, type GalaxyMapRepository } from '../utils/GalaxyMapRepository';
@@ -361,20 +361,31 @@ export class ConquestScene extends Phaser.Scene {
     text(this, content, 0, 50, source ? 'Текущая несохранённая партия будет заменена.' : 'Карта будет создана и сохранена перед началом партии.', 16).setWordWrapWidth(layout.width);
     const treeLabel = text(this, content, 0, 92, `Дерево: ${this.shorten(tree.id, 28)}`, 16).setName('conquest-tree-choice');
     let worldCount = 40;
+    let participantCount = MIN_PARTICIPANTS;
     let busy = false;
     const countLabel = text(this, content, 80, 135, `Миров: ${worldCount}`, 18).setName('conquest-world-count');
     const adjustCount = (delta: number) => {
       if (busy || this.dialogToken !== token) return;
-      worldCount = Math.max(6, Math.min(MAX_GALAXY_WORLDS, worldCount + delta));
+      worldCount = Math.max(Math.max(6, participantCount * 3), Math.min(MAX_GALAXY_WORLDS, worldCount + delta));
       countLabel.setText(`Миров: ${worldCount}`);
     };
     button(this, content, 0, 128, '−1', () => adjustCount(-1), 'conquest-worlds-minus', 60);
     button(this, content, 225, 128, '+1', () => adjustCount(1), 'conquest-worlds-plus', 60);
     button(this, content, 0, 184, '−10', () => adjustCount(-10), 'conquest-worlds-minus-ten', 60);
     button(this, content, 80, 184, '+10', () => adjustCount(10), 'conquest-worlds-plus-ten', 60);
-    button(this, content, 180, 184, 'Участники: 2', () => {}, 'conquest-participants', 170).disableInteractive().setAlpha(0.6);
+    const participantLabel = text(this, content, 0, 220, `Участники: ${participantCount}`, 18).setName('conquest-participants');
+    const adjustParticipants = (delta: number) => {
+      if (busy || this.dialogToken !== token) return;
+      participantCount = Math.max(MIN_PARTICIPANTS, Math.min(MAX_PARTICIPANTS, participantCount + delta));
+      const minimumWorldCount = Math.max(6, participantCount * 3);
+      worldCount = Math.max(minimumWorldCount, worldCount);
+      participantLabel.setText(`Участники: ${participantCount}`);
+      countLabel.setText(`Миров: ${worldCount}`);
+    };
+    button(this, content, 180, 216, '−', () => adjustParticipants(-1), 'conquest-participants-minus', 50);
+    button(this, content, 240, 216, '+', () => adjustParticipants(1), 'conquest-participants-plus', 50);
     const notice = text(this, content, 0, 300, '', 14, '#ffbb88').setWordWrapWidth(layout.width).setName('conquest-generation-error');
-    button(this, content, 0, 240, 'Дерево YAML / JSON', () => {
+    button(this, content, 0, 248, 'Дерево YAML / JSON', () => {
       if (busy || this.dialogToken !== token) return;
       this.importRequest = undefined;
       this.fileInput?.remove();
@@ -402,7 +413,7 @@ export class ConquestScene extends Phaser.Scene {
       busy = true;
       try {
         const seed = createGalaxySeed();
-        const generated = generateBrowserGalaxy(worldCount, seed);
+        const generated = generateBrowserGalaxy(worldCount, seed, participantCount);
         if (!generated.ok) { notice.setText(generated.message); return; }
         const candidate = createConquest(ai ? { mode: 'campaign', human: generated.map.participants[0].id, aiPolicy: 'conquest-v1' } : { mode: 'local' },
           tree, seed, generated.map);

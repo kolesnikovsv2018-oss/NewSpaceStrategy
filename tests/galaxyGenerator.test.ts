@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { generateGalaxy } from '../src/domain/galaxyGenerator';
 import { canReachInitialWorld, getNearestNeutralWorlds, validateGalaxyMap } from '../src/domain/galaxyMap';
+import { generateBrowserGalaxy } from '../src/utils/BrowserGalaxyGenerator';
 
 function request(worldCount: number, participantCount: number, seed = 1) {
   return {
@@ -77,6 +78,18 @@ describe('deterministic galaxy generation', () => {
           canReachInitialWorld(generated.map, participant.homeWorldId, world.id)))
           .toBe(true);
       }
+    }
+  });
+
+  it.each([2, 3, 8])('browser generation supports P=%i with separate homes and nearest targets', participantCount => {
+    const worldCount = Math.max(6, participantCount * 3);
+    const generated = generateBrowserGalaxy(worldCount, 41, participantCount);
+    expect(generated.ok).toBe(true);
+    if (!generated.ok) throw new Error(generated.message);
+    expect(generated.map.participants).toHaveLength(participantCount);
+    expect(new Set(generated.map.participants.map(participant => participant.homeWorldId)).size).toBe(participantCount);
+    for (const participant of generated.map.participants) {
+      expect(getNearestNeutralWorlds(generated.map, participant.homeWorldId)).toHaveLength(2);
     }
   });
 

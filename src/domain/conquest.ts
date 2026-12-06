@@ -126,6 +126,7 @@ export const conquestSchema = z.object({
   if (state.participants.length !== refs.length || state.participants.some((metadata, index) =>
     metadata.id !== participants[index] || metadata.name !== refs[index].name ||
     metadata.color !== getParticipantColor(index))) { fail(); return; }
+  if (state.control.mode === 'campaign' && !participants.includes(state.control.human)) { fail(); return; }
   if (Object.keys(state.environment).length !== worlds.length ||
     worlds.some(world => !Object.prototype.hasOwnProperty.call(state.environment, world.id))) { fail(); return; }
   for (const faction of participants) {
