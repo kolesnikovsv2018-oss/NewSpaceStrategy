@@ -5,7 +5,23 @@ description: 'Контекст Orion, стек, карта кода и план 
 
 # Orion: быстрый вход в проект
 
-## Н17.7: многосторонняя диагностика и контроль AI (2026-12-07)
+## Н17.8: сводная приёмка Н17 (2026-12-07)
+
+**Н17 принят целиком:** [контракт](../../../docs/CAMPAIGN_MULTI_FACTION.md),
+[отчёт](../../../reports/2026-12-07/04-n17-8-integrated-acceptance.md).
+Полный suite — 83 файла/4078 тестов; `yarn typecheck` и `yarn build`
+(177 модулей) прошли, предупреждение chunk >500 kB сохраняется. Actual
+Chromium проверил P=3 local и несколько AI на desktop 1280×720/mobile
+390×844: дипломатическую вкладку и адресный диалог, pointer/Escape,
+отмену новой партии, повреждённое сохранение, save/reload/load и длинное
+имя в валидном save fixture. Исправлен перенос статуса участника на mobile,
+добавлен regression в `tests/conquestScene.test.ts`; финальный mobile smoke
+прошёл без page/console ошибок и с одним canvas.
+Полная 54-run P=2 baseline-матрица не запускалась: Н17.7 проверил шесть
+выборочных сценариев, это ограничение явно сохранено. Следующий допустимый
+этап — Н18, но не полный balance/FPS/quota acceptance.
+
+## Историческая точка Н17.7: многосторонняя диагностика и контроль AI (2026-12-07)
 
 **Н17.7 выполнен:** [контракт](../../../docs/CAMPAIGN_MULTI_FACTION.md),
 [отчёт](../../../reports/2026-12-07/03-n17-7-diagnostics-ai-control.md).
@@ -23,7 +39,7 @@ P=2 выборочно проверены шесть 40-world current-ai direct/
 трёх seed-парах, все timeout200 и repeat/save round-trip passed; это не полная
 54-run матрица. Полный suite83/4077, `yarn typecheck`, `yarn build` 177 модулей
 прошли; chunk warning >500 kB сохраняется. UI не менялся, браузер не запускался.
-Н17 остаётся «В процессе» до Н17.8.
+Сводная приёмка Н17 выполнена позднее в Н17.8 (актуальное состояние см. выше).
 
 ## Историческая точка Н17.6: старт многосторонней кампании P=2..8
 
@@ -36,9 +52,8 @@ metadata имен/цветов и cycle observer по `schedule.order`; `conques
 Тесты: P=2/3/8 в генераторе, P=3/8 старта сцены, P=3 save/load без генерации,
 отдельные дома и две ближайшие цели. Полный suite: 83 файла/4069 тестов,
 `yarn typecheck` и `yarn build` прошли; build сохраняет chunk-warning.
-Настоящая browser-приёмка P=3 выполняется сценовыми тестами и текущим Chromium
-по фактическому canvas; новый физический mouse E2E/полный FPS/quota не измерялись.
-Н17 остаётся «В процессе» до Н17.8.
+На Н17.6 реальная browser-приёмка ещё не проводилась; её выполнил Н17.8
+(отчёт в актуальном разделе выше). Physical touch, полный FPS/quota не измерялись.
 
 ## Н17.5: контроллеры и последовательность AI (2026-12-07)
 
@@ -52,8 +67,9 @@ metadata имен/цветов и cycle observer по `schedule.order`; `conques
 save20/rules17/snapshot13. Regression coverage: campaignControl, conquest,
 conquestAi и conquestScene; P=2 browser-проверка AI-хода и takeover выполнена
 на CSS1280×720 и390×844. Полный suite: 83 файла/4062 теста; typecheck/build
-прошли, осталось известное предупреждение о чанке >500 kB. P>2 не включён
-до Н17.6; Н17 остаётся «В процессе» до Н17.8.
+прошли, осталось известное предупреждение о чанке >500 kB. На момент Н17.5
+P>2 ещё не был включён; затем Н17.6 расширил старт, а Н17.8 принял родительский
+этап (текущее состояние — в верхнем разделе навыка).
 
 ## Н17.4: попарная дипломатия (2026-12-07)
 
@@ -268,7 +284,7 @@ library3 и мирный paid save6/reload/full next oracle. Полные58/quot
 Далее доступны Н13/Н14/Н15; нижние записи прежних приёмок исторические,
 их слова «актуально/далее» не переопределяют эту отправную точку.
 
-Браузерный прототип 2D-стратегии в духе Master of Orion. S2 принят для канонического проекта корабля; S3 завершён в минимальных границах: мирная карта и отдельная военная кампания с исследованиями, AI-производством, присутствием/боем, службами и победой за все пригодные миры карты. Н05/Г04 подключили общий генератор к браузерной военной кампании для двух участников. Дипломатия, научная/процентная победы и развитая логистика не реализованы.
+Браузерный прототип 2D-стратегии в духе Master of Orion. S2 принят для канонического проекта корабля; S3 завершён в минимальных границах: мирная карта и отдельная военная кампания с исследованиями, AI-производством, присутствием/боем, службами и победой за все пригодные миры карты. Н17 расширил Conquest и общий генератор на 2–8 участников; попарная дипломатия и control/scheduler приняты. Новые условия победы Н18 и научные миссии/снабжение Н19 ещё не реализованы.
 
 **Решение для дальнейшей разработки от 2026-10-09:** [общий контракт заданий](../../../plans/tasks-2026-10-09/00-execution-contract.md) требует только одну актуальную версию каждого формата. После Н10 актуальны save12/rules9, rules snapshot7/rules7/tree6/baseline8, map3/rules3/generator-v3/balanced-start-v3. Иные версии отвергаются без миграций/readers/fallback. Мирные API прежние.
 
@@ -330,7 +346,7 @@ Toxic K6000/absolute12000, обычный рост/выпуск; корнево�
 - `ComponentBuilderPanel` редактирует числа компонент относительными шагами 1% и 10%; при zero используется descriptor step, schema-int боекомплект округляет минимум до1, component schema остаётся верхней границей. Это не Conquest research cap.
 - В ShipSprite цвет задаётся явным `hullColor` от стороны; legacy fallback не читает имя. Общий ShipBlueprint масштабирует корпус по HullDefinition и маркирует hardpoint по ComponentKind; контракт проверяется в `tests/visuals.test.ts`.
 - В ShipSprite цвет задаётся явным `hullColor` от фракции; legacy fallback не классифицирует имя. Общий ShipBlueprint масштабирует силуэт по HullDefinition и маркирует hardpoint по ComponentKind.
-- src/domain/campaign.ts — чистая неизменяемая мирная галактика S3.1 и адаптация проверенного map snapshot двух участников для Conquest; `getGalaxyDefinition(state.galaxy)`/`areSystemsAdjacent(from,to,state.galaxy)` используют карту партии, без module-global current map. CampaignState.map optional для мирного фиксированного сценария; generated snapshots принимаются conquestSessionSchema, но отвергаются campaignSessionSchema. Никаких Phaser/кораблей/RNG/часов/localStorage.
+- src/domain/campaign.ts — чистая неизменяемая мирная галактика S3.1 и адаптация проверенного map snapshot P=2..8 для Conquest; `getGalaxyDefinition(state.galaxy)`/`areSystemsAdjacent(from,to,state.galaxy)` используют карту партии, без module-global current map. CampaignState.map optional для мирного фиксированного сценария; generated snapshots принимаются conquestSessionSchema, но отвергаются campaignSessionSchema. Никаких Phaser/кораблей/RNG/часов/localStorage.
 - src/domain/campaignSession.ts — CampaignSession{galaxy,turn,treasuries,production,ships,fleets}, строгие executeSessionCommand/getCampaignSessionView. Команды карты достигают session через match→run. campaignSession.test.ts —60 регрессий; campaignScene.test.ts —379 контрактов fake Phaser/clock/StoragePort (+37 S3.39), campaignAiIntegration.test.ts —21 (MainScene→match→run→executor→planner).
 - src/ui/FleetPanel.ts — own проекция свободных кораблей/групп/участников, постраничный выбор и create/disband callbacks. ProductionPanel владеет destroy; MainScene хранит только draft выбора и страницы, не дубликат membership.
 - src/ui/FleetTravelPanel.ts — дочерняя FleetPanel, собственные группы колонии/соседние цели/все own group trips по страницам, топливо и captured sendFleet. Не копирует маршруты в UI state.
@@ -353,12 +369,12 @@ Toxic K6000/absolute12000, обычный рост/выпуск; корнево�
 - src/domain/shipDraft.ts — сравнение черновика с сохранённым снимком (кроме updatedAt/порядка слотов). ShipBuilderPanel хранит baseline после чтения/успешного save, новый проект dirty. ShipyardModal — один Phaser-modal на сцену, ESC отменяет, shutdown очищает; замена/меню защищены, испытания сохраняют черновик.
 - src/utils/ShipDesignManager.ts — библиотека v2, явная миграция шестислотовых v1 и поддерживаемых unversioned данных; ключи v1 сохраняются, повреждённый v2 не вызывает откат к старым данным.
 - docs/SHIP_DESIGN.md — новый путь проекта; SHIP_MODEL и часть VISUALIZATION описывают также legacy-пресеты.
-- [План2026-10-09](../../../plans/plan-2026-10-09.md) — актуальная дорожная карта: Н01–Н10/Н05а и Д08 приняты; далее Н11/Н12. Н11–Н20 не начаты, полный Н14 не реализован. Прежние планы сохраняют историю.
-- [Задания Н01–Н20 и Н05а](../../../plans/tasks-2026-10-09/README.md) сверены с кодом 2026-10-10; запускать с общим контрактом. Н05/Г04 — одна реализованная интеграция для двух участников, без взаимной зависимости. Н06 требует Н04/Н05 и вводит вместимости; Н10 вводит runtime-среду отдельно от неизменной начальной карты, Н11 меняет её без изменения военных целей до Н18. В map нет линий по решению Д08: Н14 расширяет прямую метрику проектными speed/jump/fuel и одновременно обновляет обязательный CLI/browser generator/checker; Н17 расширяет существующие настройки на P>2. Н20 требует Н02/Н03/Н18/Н19 и транзитивно все остальные этапы. Н03-runner не является скрытой предпосылкой независимых задач; обновляется только после принятого Н03. Граф 21 этапа согласован в заданиях/README/плане, все зависимости направлены назад; это документальная проверка, не реализация будущих механик.
+- [План2026-10-09](../../../plans/plan-2026-10-09.md) — актуальная дорожная карта: Н01–Н17 приняты; следующий допустимый игровой этап — Н18 (новые условия победы). Н19/Н20 ещё не начаты; полной P=2 baseline-матрицы, universal balance, physical touch, FPS/quota acceptance нет. Прежние планы сохраняют историю.
+- [Задания Н01–Н20 и Н05а](../../../plans/tasks-2026-10-09/README.md) сверены с кодом 2026-10-10; запускать с общим контрактом. Н05/Г04 — одна реализованная интеграция. Н06 требует Н04/Н05 и вводит вместимости; Н10 вводит runtime-среду отдельно от неизменной начальной карты, Н11 меняет её без изменения военных целей до Н18. В map нет линий по решению Д08: Н14 расширяет прямую метрику проектными speed/jump/fuel и обновляет обязательный CLI/browser generator/checker; Н17 принят на диапазон P=2..8. Следующий допустимый этап Н18; Н19/Н20 требуют свои прямые предпосылки. Н20 требует Н02/Н03/Н18/Н19 и транзитивно остальные этапы. Н03-runner не является скрытой предпосылкой независимых задач; обновляется только после принятого Н03. Граф 21 этапа согласован в заданиях/README/плане; это документальная проверка, не реализация будущих механик.
 - [Н05а — кампанийный конструктор](../../../plans/tasks-2026-10-09/n05a-campaign-shipyard.md) принят 2026-10-10: [контракт](../../../docs/CAMPAIGN_PROJECTS.md), [отчёт10](../../../reports/2026-10-10/10-n05a-campaign-shipyard.md). Root `Conquest.projects`:25 записей/сторона, отдельные монотонные ID1..1e9. Полные rights/expectedTurn/completed и draft/research gates, own-view; свободная верфь в демонстрациях, Production не читает общую библиотеку. Save6/rules3 с обязательным каталогом, baseline2 с фактическими codes; мирные session/run/match/save неизменны. `campaignProjects.test.ts`:18 регрессий; full3427/61, strict/build167 прошли через VS Code tasks. Browser1280×720/390×844: оба собственных проекта→оплаченный FIFO→deploy→перелёт→настоящий бой, actual save/reload на FIFO/в пути/после боя и полный next-command oracle. Save после правки, dirty-resize и mobile-overlap исправлены с тестами и browser-retest. Кнопочные события/scene-команды без инъекции state, отдельно mouse smoke; не полный mouse E2E/quota/FPS. Н12 требует Н08/Н05а и расширяет этот же путь.
-- Общий формат/checker/codec: `src/domain/galaxyMap.ts`; единственный pure generator: `src/domain/galaxyGenerator.ts`; CLI: `src/cli/generateGalaxy.ts`; browser wrapper: `src/utils/BrowserGalaxyGenerator.ts`. balanced-start-v1: CLI 2–8 участников, по одному дому/две ближайшие доступные пригодные цели, максимум256 миров; JSON UTF-8 без byte cap. [Контракт генератора](../../../docs/GALAXY_GENERATOR.md).
-- Browser «Новая кампания» сначала показывает адаптивные настройки6–256/default40, участников2 и local/AI. Seed создаётся Web Crypto один раз. Кандидат проверяется до одного setItem latest-map-слота `orion_galaxy_map_v1`; ошибка не запускает игру/не заменяет старое состояние. `GalaxyMapRepository` save/load допускает Promise; сцена принимает порт конструктором, `LocalGalaxyMapRepository` — нынешний адаптер. Нет backend/автозагрузки карты. Полный canonical snapshot `session.galaxy.map` отдельно от меняющегося ownership/knowledge. Рабочий save10/rules7 хранит карту/projects/rules5/population/colonyOutput/tree4/science progress/researchJournal/явный battlePolicy; иные версии отвергаются без миграций, load не читает latest-map.
-- `tests/galaxyCampaign.test.ts`: CLI/browser алгоритм, независимые карты, оплаченные fleet-перелёты, AI-победы6, mining/scanner и независимый от координат настоящий бой. Н05 browser start41/save5/latest42/next oracle — история; Н02 дополнительно проверил40/6/256, mobile6 save/reload/next бой и completed6 load при latest256. Н02 устранил мелкий Scale.FIT основной кампании; его обзорная-only карта заменена интерактивной в Д17 выше, picker сохранён. Реальная quota/FPS/универсальный AI-баланс не измерены.
+- Общий формат/checker/codec: `src/domain/galaxyMap.ts`; единственный pure generator: `src/domain/galaxyGenerator.ts`; CLI: `src/cli/generateGalaxy.ts`; browser wrapper: `src/utils/BrowserGalaxyGenerator.ts`. balanced-start-v4: CLI/browser P=2..8, по одному дому и двум ближайшим доступным пригодным целям на участника, максимум256 миров; JSON UTF-8 без byte cap. [Контракт генератора](../../../docs/GALAXY_GENERATOR.md).
+- Browser «Новая кампания» показывает настройки6–256/default40, участников2..8 и local либо человек+AI. Минимум миров `max(6,3×P)`. Seed создаётся Web Crypto один раз. Кандидат проверяется до одного setItem latest-map-слота `orion_galaxy_map_v1`; ошибка не запускает игру/не заменяет старое состояние. `GalaxyMapRepository` save/load допускает Promise; сцена принимает порт конструктором, `LocalGalaxyMapRepository` — текущий адаптер. Нет backend/автозагрузки карты. Полный canonical snapshot `session.galaxy.map` отдельно от меняющегося ownership/knowledge. Conquest save20/rules17/rulesSnapshot13 хранит участников, расписание, controller и snapshot; иные военные версии отвергаются без миграций, load не читает latest-map и не запускает AI scheduler.
+- `tests/galaxyCampaign.test.ts`: CLI/browser алгоритм, независимые карты, оплаченные fleet-перелёты, AI-победы6, mining/scanner и независимый от координат настоящий бой. Н17 добавил проверку P=2..8, desktop/mobile multi-faction start/save/load; [отчёт Н17.8](../../../reports/2026-12-07/04-n17-8-integrated-acceptance.md) содержит фактические acceptance-шаги. Н02 ранее проверил40/6/256 и mobile save/reload/next бой; это история. Реальная quota/FPS/универсальный AI-баланс не измерены.
 - tests — регрессии legacy-боя, доменной модели, хранилища, DesignedShip и контракта представления. Phaser в visuals.test.ts подменён, это не браузерный тест.
 
 ## Порядок работы

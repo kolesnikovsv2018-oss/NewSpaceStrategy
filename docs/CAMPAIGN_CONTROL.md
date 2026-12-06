@@ -1,5 +1,12 @@
 # S3.30 — Контракт постоянной компьютерной стороны
 
+> Этот документ описывает мирный `CampaignRun` и его legacy-этапы. Военная
+> `Conquest` использует отдельный multi-faction control/scheduler: P=2..8,
+> один human и остальные AI либо local; текущие правила и версии см.
+> [CAMPAIGN_MULTI_FACTION.md](CAMPAIGN_MULTI_FACTION.md) и
+> [CAMPAIGN_CONQUEST.md](CAMPAIGN_CONQUEST.md). Н17 принят 2026-12-07;
+> браузерная приёмка — [отчёт Н17.8](../reports/2026-12-07/04-n17-8-integrated-acceptance.md).
+
 **Актуализация Н14, 2026-10-25:** мирный run-кодек пишет/читает только
 schema7/rules4, state-кодек —6/4, действующий match-кодек MainScene —8/4
 в том же `orion_campaign_v1`. Старые версии и конверты другого кодека

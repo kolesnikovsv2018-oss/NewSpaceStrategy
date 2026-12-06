@@ -1090,8 +1090,9 @@ export class ConquestScene extends Phaser.Scene {
     const view = getConquestView(this.state, this.observer);
     const manual = view.outcome.status === 'ongoing' && view.activeFactionId === this.observer && !this.ticket &&
       this.phase !== 'running' && !(this.state.control.mode === 'campaign' && this.observer !== this.state.control.human);
-    label(12, view.outcome.status === 'completed' ? `Победа: ${this.participantName(view.outcome.winner)} · только просмотр` :
-      `Ход ${view.turn} · ${this.participantName(view.activeFactionId)}${this.isObservedAiTurn() ? ` · AI: ${this.phase}` : ''}`, 'conquest-status');
+    fitText(label(12, view.outcome.status === 'completed' ? `Победа: ${this.participantName(view.outcome.winner)} · только просмотр` :
+      `Ход ${view.turn} · ${this.participantName(view.activeFactionId)}${this.isObservedAiTurn() ? ` · AI: ${this.phase}` : ''}`,
+      'conquest-status'), width);
     label(44, `Кредиты ${view.treasury.credits} · Минералы ${view.treasury.minerals}`);
     const half = (width - 8) / 2;
     const topThird = Math.floor((width - 16) / 3);

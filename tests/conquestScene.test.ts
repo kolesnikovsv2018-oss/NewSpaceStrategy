@@ -1314,6 +1314,25 @@ it.each(['Очень длинное название проекта '.repeat(2).
   test.events.emit('shutdown');
 });
 
+it('keeps a long participant name on one mobile status line', () => {
+  const generated = generateGalaxy({ worldCount: 12, participantCount: 3, seed: 41,
+    generatorVersion: 'galaxy-generator-v4', profileId: 'balanced-start-v4' });
+  if (!generated.ok) throw new Error(generated.message);
+  generated.map.participants[0].name = 'Участник '.repeat(8).trim();
+  const state = createConquest(undefined, undefined, 41, generated.map);
+  const test = fixture(new Map(), false, 390, 844);
+  test.owner.replace(state);
+  const status = test.find('conquest-status');
+  const treasury = test.nodes.find(node => node.text.startsWith('Кредиты'));
+  expect(status.text).toContain('Ход 1 · ');
+  expect(status.text).toContain('…');
+  expect(status.text).not.toContain(generated.map.participants[0].name);
+  expect(status.text).not.toContain('\n');
+  expect(status.context.measureText(status.text).width).toBeLessThanOrEqual(366);
+  expect(treasury?.y).toBe(44);
+  test.events.emit('shutdown');
+});
+
 it.each([6, 40, 256])('mobile can choose the last of %s worlds without generation or storage IO', count => {
   const test = fixture(new Map(), false, 390, 844);
   const desired = count - 40;
