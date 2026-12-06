@@ -169,3 +169,19 @@ it.each(['player-01', 'player-02'] as const)('the real policy can win as %s agai
   expect(state.session.production.lastOrderId).toBeGreaterThan(0);
   expect(getConquestOutcome(state)).toEqual({ status: 'completed', winner, reason: 'all-planets' });
 });
+
+it('rejects human commands for AI participants and AI commands for the human before any action', () => {
+  const start = createConquest({ mode: 'campaign', human: 'player-01', aiPolicy: 'conquest-v1' });
+  expect(executeConquestAiTurn(start, 'player-01', 1)).toMatchObject({ ok: false, code: 'CONTROLLER_FORBIDDEN' });
+  const humanTurn = executeConquestCommand(start, {
+    kind: 'endTurn', factionId: 'player-01', expectedTurn: start.session.schedule.turn
+  });
+  if (!humanTurn.ok) throw new Error(humanTurn.message);
+  const before = structuredClone(humanTurn.state);
+  expect(executeConquestCommand(humanTurn.state, {
+    kind: 'endTurn', factionId: 'player-02', expectedTurn: humanTurn.state.session.schedule.turn
+  })).toMatchObject({ ok: false, code: 'CONTROLLER_FORBIDDEN' });
+  expect(executeConquestAiTurn(humanTurn.state, 'player-01', humanTurn.state.session.schedule.turn))
+    .toMatchObject({ ok: false, code: 'CONTROLLER_FORBIDDEN' });
+  expect(humanTurn.state).toEqual(before);
+});

@@ -1,6 +1,7 @@
 import { diagnosticTransit } from './fixtures/colonyWork';
 import { expect, it } from 'vitest';
-import { createConquest, executeConquestCommand, getConquestOutcome, getConquestView, conquestSchema, type Conquest } from '../src/domain/conquest';
+import { createConquest, convertConquestToLocal, executeConquestCommand, getConquestOutcome, getConquestView,
+  conquestSchema, type Conquest } from '../src/domain/conquest';
 import { createDesign, createComponentWithId, installComponent, validateDesign } from '../src/domain/shipDesign';
 import { createCombatDesign } from '../src/domain/combatPresets';
 import { getDefaultResearchTree, researchTreeSchema } from '../src/domain/campaignResearch';
@@ -10,12 +11,25 @@ import { encodeConquestSave, decodeConquestSave, ConquestSaveManager } from '../
 import { ShipDesignManager } from '../src/utils/ShipDesignManager';
 import { getColonyProductionQuote } from '../src/domain/campaignOutput';
 import { activeOf } from './fixtures/conquestSides';
+import { generateGalaxy } from '../src/domain/galaxyGenerator';
 
 function end(state: Conquest): Conquest {
   const result = executeConquestCommand(state, { kind: 'endTurn', factionId: activeOf(state), expectedTurn: state.session.schedule.turn });
   if (!result.ok) throw new Error(result.message);
   return result.state;
 }
+
+it('converts any campaign participant assignment to local control without advancing or mutating the campaign', () => {
+  const generated = generateGalaxy({ worldCount: 12, participantCount: 3, seed: 41,
+    generatorVersion: 'galaxy-generator-v4', profileId: 'balanced-start-v4' });
+  if (!generated.ok) throw new Error(generated.message);
+  const state = createConquest({ mode: 'campaign', human: 'player-03', aiPolicy: 'conquest-v1' }, undefined, 41, generated.map);
+  const before = structuredClone(state);
+  const local = convertConquestToLocal(state);
+  expect(local).toEqual({ ...before, control: { mode: 'local' } });
+  expect(state).toEqual(before);
+  expect(convertConquestToLocal(local)).toEqual(local);
+});
 
 function diagnosticServiceState() {
   const state = createConquest();
@@ -228,7 +242,7 @@ it('validates before storage access and preserves previous bytes on write failur
   expect(manager.save(createConquest()).ok).toBe(false);
   expect(bytes).toBe(before);
   expect(manager.load().ok).toBe(true);
-  expect(() => decodeConquestSave(before.replace('"schemaVersion":19', '"schemaVersion":999'))).toThrow();
+  expect(() => decodeConquestSave(before.replace('"schemaVersion":20', '"schemaVersion":999'))).toThrow();
 });
 
 it('requires each saved battle report to describe exactly one two-participant pair', () => {
@@ -247,7 +261,7 @@ it('requires each saved battle report to describe exactly one two-participant pa
 it('accepts only the current conquest save and requires explicit battle policy', () => {
   const current = createConquest();
   const currentEnvelope = JSON.parse(encodeConquestSave(current));
-  expect(currentEnvelope).toMatchObject({ schemaVersion: 19, rulesVersion: 16,
+  expect(currentEnvelope).toMatchObject({ schemaVersion: 20, rulesVersion: 17,
     conquest: { encounterPolicy: 'conquest-encounters-v2', battlePolicy: 'campaign-v2', researchTree: { version: 11 } } });
   expect(decodeConquestSave(JSON.stringify(currentEnvelope))).toEqual(current);
   expect(() => conquestSchema.parse({ ...current, encounterPolicy: 'future-encounters' })).toThrow();
@@ -257,6 +271,7 @@ it('accepts only the current conquest save and requires explicit battle policy',
   const oldEnvelope = { ...currentEnvelope, conquest: oldState };
   expect(() => decodeConquestSave(JSON.stringify(oldEnvelope))).toThrow();
   expect(() => decodeConquestSave(JSON.stringify({ ...currentEnvelope, rulesVersion: 15 }))).toThrow();
+  expect(() => decodeConquestSave(JSON.stringify({ ...currentEnvelope, schemaVersion: 19, rulesVersion: 16 }))).toThrow();
   for (const schemaVersion of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]) {
     expect(() => decodeConquestSave(JSON.stringify({ ...currentEnvelope, schemaVersion }))).toThrow();
   }

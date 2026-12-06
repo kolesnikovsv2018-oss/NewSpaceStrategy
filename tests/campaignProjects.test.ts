@@ -157,6 +157,8 @@ describe('campaign-owned project contract', () => {
     state.control = { mode: 'local' };
     // Согласованное расписание после полного круга: turn 3, revision 2, round 2.
     state.session.schedule = { order: state.session.schedule.order, activeIndex: 0, turn: 3, revision: 2, round: 2 };
+    state.diplomacy.round = 1;
+    for (const pair of Object.values(state.diplomacy.pairs)) pair.round = 1;
     for (const system of state.session.galaxy.systems) {
       if (getGalaxyDefinition(state.session.galaxy).systems.find(item => item.id === system.id)!.habitable) {
         system.ownerId = 'player-01'; system.exploredBy = ['player-01', 'player-02'];
@@ -193,7 +195,7 @@ describe('campaign-owned project contract', () => {
     reject(state, { kind: 'replaceProject', projectId: 1, design: createDesign('battleship') }, 'INVALID_DESIGN');
     expect(decodeConquestSave(encodeConquestSave(state))).toEqual(accepted);
     const envelope = JSON.parse(encodeConquestSave(state));
-    expect(envelope.schemaVersion).toBe(19);
+    expect(envelope.schemaVersion).toBe(20);
     expect(() => decodeConquestSave(JSON.stringify({ ...envelope, schemaVersion: 5 }))).toThrow();
   });
 

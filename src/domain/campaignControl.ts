@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { participantIdSchema, type CampaignFactionId, type ParticipantId } from './campaign';
+import { campaignScheduleSchema, type CampaignSchedule } from './campaignSchedule';
 
 // Мирная песочница: принятый формат контроллера, не мигрирует (Н16 и ранее).
 export const campaignControlSchema = z.discriminatedUnion('mode', [
@@ -29,4 +30,21 @@ export type ConquestControl = z.infer<typeof conquestControlSchema>;
 export function getConquestControllerKind(control: ConquestControl, participant: ParticipantId): ControllerKind {
   participantIdSchema.parse(participant);
   return control.mode === 'campaign' && control.human !== participant ? 'ai' : 'human';
+}
+
+/** Участники AI в текущем круге до человеческого слота или конца расписания. */
+export function getConquestAiTurnSegment(schedule: CampaignSchedule, control: ConquestControl): ParticipantId[] {
+  const checkedSchedule = campaignScheduleSchema.parse(schedule);
+  const checkedControl = conquestControlSchema.parse(control);
+  if (checkedControl.mode === 'local') return [];
+  if (!checkedSchedule.order.includes(checkedControl.human)) {
+    throw new Error('Расписание не содержит участника-человека');
+  }
+  const segment: ParticipantId[] = [];
+  for (let index = checkedSchedule.activeIndex; index < checkedSchedule.order.length; index++) {
+    const participant = checkedSchedule.order[index];
+    if (participant === checkedControl.human) break;
+    segment.push(participant);
+  }
+  return segment;
 }

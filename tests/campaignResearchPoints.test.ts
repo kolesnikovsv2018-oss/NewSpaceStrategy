@@ -148,8 +148,12 @@ it('keeps a saved research snapshot independent of the external tree and repeats
 it('does not promise a research deadline at the turn limit or after campaign completion', () => {
   const state = createConquest();
   state.session.schedule = { order: state.session.schedule.order, activeIndex: 0, turn: MAX_TURN, revision: MAX_TURN - 1, round: MAX_TURN };
+  state.diplomacy.round = MAX_TURN - 1;
+  for (const pair of Object.values(state.diplomacy.pairs)) pair.round = MAX_TURN - 1;
   expect(getConquestView(state, 'player-01').researchForecast.timing).toEqual({ status: 'unavailable', reason: 'turn-limit' });
   state.session.schedule = { order: state.session.schedule.order, activeIndex: 0, turn: 1, revision: 0, round: 1 };
+  state.diplomacy.round = 0;
+  for (const pair of Object.values(state.diplomacy.pairs)) pair.round = 0;
   for (const system of state.session.galaxy.systems.filter(system => ['sol', 'eden', 'nexus', 'vega'].includes(system.id))) {
     system.ownerId = 'player-01';
     state.surveys['player-01'][system.id] = state.environment[system.id];

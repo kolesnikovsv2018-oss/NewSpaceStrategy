@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
-import { campaignControlSchema, getControllerKind, type CampaignControl, type ControllerKind } from '../src/domain/campaignControl';
+import { campaignControlSchema, conquestControlSchema, getConquestAiTurnSegment, getConquestControllerKind,
+  getControllerKind, type CampaignControl, type ControllerKind } from '../src/domain/campaignControl';
+import { campaignScheduleSchema, createCampaignSchedule } from '../src/domain/campaignSchedule';
 import { campaignRunSchema, convertRunToLocal, createCampaignRun, executeRunAiTurn, executeRunCommand,
   type CampaignRun, type CampaignRunResult, type RunAiTurnResult, type RunCommandResult } from '../src/domain/campaignRun';
 import * as session from '../src/domain/campaignSession';
@@ -57,6 +59,37 @@ describe('strict control and derived assignments', () => {
     expect(executeRunCommand(run, null)).toMatchObject({ ok: false, code: 'INVALID_STATE' });
     expect(executeRunAiTurn(run, null)).toMatchObject({ ok: false, code: 'INVALID_STATE' });
     expect(convertRunToLocal(run)).toMatchObject({ ok: false, code: 'INVALID_STATE' });
+  });
+});
+
+describe('conquest AI turn segment', () => {
+  it('returns only consecutive AI slots through the human or the end of the current circle', () => {
+    const order = ['player-01', 'player-02', 'player-03', 'player-04'] as const;
+    const control = conquestControlSchema.parse({ mode: 'campaign', human: 'player-02', aiPolicy: 'conquest-v1' });
+    const schedule = createCampaignSchedule(order);
+    expect(getConquestAiTurnSegment(schedule, control)).toEqual(['player-01']);
+    expect(getConquestControllerKind(control, 'player-01')).toBe('ai');
+    expect(getConquestControllerKind(control, 'player-02')).toBe('human');
+
+    const afterHuman = campaignScheduleSchema.parse({ ...schedule, activeIndex: 2, turn: 3, revision: 2 });
+    expect(getConquestAiTurnSegment(afterHuman, control)).toEqual(['player-03', 'player-04']);
+    const lastAi = campaignScheduleSchema.parse({ ...afterHuman, activeIndex: 3, turn: 4, revision: 3 });
+    expect(getConquestAiTurnSegment(lastAi, control)).toEqual(['player-04']);
+
+    const nextCircle = campaignScheduleSchema.parse({ ...schedule, activeIndex: 0, turn: 5, revision: 4, round: 2 });
+    expect(getConquestAiTurnSegment(nextCircle, control)).toEqual(['player-01']);
+  });
+
+  it('does not create AI turns for local control or continue past the human slot', () => {
+    const schedule = createCampaignSchedule(['player-01', 'player-02', 'player-03']);
+    const local = conquestControlSchema.parse({ mode: 'local' });
+    const humanActive = campaignScheduleSchema.parse({ ...schedule, activeIndex: 1, turn: 2, revision: 1 });
+    const control = conquestControlSchema.parse({ mode: 'campaign', human: 'player-02', aiPolicy: 'conquest-v1' });
+    expect(getConquestAiTurnSegment(schedule, local)).toEqual([]);
+    expect(getConquestAiTurnSegment(humanActive, control)).toEqual([]);
+    expect(() => getConquestAiTurnSegment(schedule, {
+      mode: 'campaign', human: 'player-04', aiPolicy: 'conquest-v1'
+    })).toThrow();
   });
 });
 

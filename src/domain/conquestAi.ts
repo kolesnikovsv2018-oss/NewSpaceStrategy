@@ -278,20 +278,20 @@ function selectConquestMission(view: ConquestView, ship: AiShip, reachable: read
 
 export function planConquestAction(view: ConquestView): ConquestCommand {
   const factionId = view.galaxy.factionId, expectedTurn = view.turn, fields = { factionId, expectedTurn };
-  const diplomacy = view.diplomacy;
+  const diplomacy = view.diplomacy.find(pair => pair.incomingPending);
   // Н16: AI-дипломатия — реакция на входящие предложения с проверкой порогов и вето.
-  if (diplomacy.incomingPending) {
+  if (diplomacy?.incomingPending) {
     const proposal = diplomacy.incomingPending;
-    const enemyShips = view.enemies.length, ownShips = view.ships.length;
+    const enemyShips = view.enemies.filter(enemy => enemy.factionId === diplomacy.counterpart).length, ownShips = view.ships.length;
     const threat = Math.min(diplomacy.rules.score.threatCap, Math.max(0, enemyShips * 2 - ownShips));
     const scoreInput: DiplomacyScoreInput = {
       reputation: diplomacy.otherReputation, trust: diplomacy.trust, influence: diplomacy.otherInfluence,
       vetoActive: diplomacy.otherVetoActive, kind: proposal.kind, payload: proposal.payload,
       threat, rules: diplomacy.rules };
     if (shouldAcceptDiplomacyProposal(scoreInput).acceptable) {
-      return { ...fields, kind: 'acceptDiplomacy', proposalId: proposal.id };
+      return { ...fields, kind: 'acceptDiplomacy', counterpart: diplomacy.counterpart, proposalId: proposal.id };
     }
-    return { ...fields, kind: 'declineDiplomacy', proposalId: proposal.id };
+    return { ...fields, kind: 'declineDiplomacy', counterpart: diplomacy.counterpart, proposalId: proposal.id };
   }
   // Н16: входящие предложения обрабатываются выше по score; проактивные инициативы
   // (coop) перенесены в хвост планировщика — они не должны перехватывать ход у
@@ -524,10 +524,10 @@ export function planConquestAction(view: ConquestView): ConquestCommand {
   // Н16: проактивное сотрудничество — только когда нет операционных задач: инициатива
   // не перехватывает ход у спасательных/наступательных миссий. Перемирие AI сам не
   // инициирует; инициатива мира возможна только реакцией на входящее предложение.
-  const diplomacyTail = view.diplomacy;
-  if (!diplomacyTail.ownPending && diplomacyTail.contacted && !diplomacyTail.war &&
-    !diplomacyTail.treaties.some(treaty => treaty.active && treaty.kind === 'coop')) {
-    return { ...fields, kind: 'proposeDiplomacy', offerKind: 'coop', payload: null };
+  const diplomacyTail = view.diplomacy.find(pair => !pair.ownPending && pair.contacted && !pair.war &&
+    !pair.treaties.some(treaty => treaty.active && treaty.kind === 'coop'));
+  if (diplomacyTail) {
+    return { ...fields, kind: 'proposeDiplomacy', recipient: diplomacyTail.counterpart, offerKind: 'coop', payload: null };
   }
   return { ...fields, kind: 'endTurn' };
 }

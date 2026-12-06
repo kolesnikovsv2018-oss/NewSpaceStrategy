@@ -18,11 +18,11 @@ import type { CampaignShip } from './campaignShips';
 import { conquestProjectsSchema, createConquestProjects, conquestProjectCommandSchema, editConquestProject,
   type ProjectErrorCode } from './campaignProjects';
 import { createDefaultRulesSnapshot, rulesSnapshotSchema, ruleIdentifierSchema } from './campaignRules';
-import { diplomacyStateSchema, createInitialDiplomacyState, proposeDiplomacy, acceptDiplomacyProposal,
+import { multiDiplomacyStateSchema, createMultiDiplomacyState, getDiplomacyPair, diplomacyPairKey,
+  proposeDiplomacy, acceptDiplomacyProposal,
   declineDiplomacyProposal, withdrawDiplomacyProposal, declareDiplomacyWar, declareWarByCapture, recordPeaceBattle,
   hasActiveArmistice, grantCoopBonus, computeCultureTransfer, recordDiplomacyContact, getDiplomacyOwnView,
-  advanceDiplomacyRound, diplomacyProposalKindSchema, diplomacyPayloadSchema, DIPLOMACY_PROPOSAL_ID_LIMIT,
-  type DiplomacyFactionId } from './campaignDiplomacy';
+  advanceMultiDiplomacyRound, diplomacyProposalKindSchema, diplomacyPayloadSchema, DIPLOMACY_PROPOSAL_ID_LIMIT } from './campaignDiplomacy';
 import { populationStateSchema, createPopulation, advancePopulation, populationGrowth, getPopulationTechnologyForecast, quoteFounding, transferSettlers,
   type FoundingErrorCode } from './campaignPopulation';
 import { advanceConquestColonyOutput, calculateColonyEndTurnBudget, conquestColonyOutputStateSchema,
@@ -104,7 +104,7 @@ export const conquestSchema = z.object({
     z.record(researchIdSchema, z.number().int().min(1).max(MAX_TURN))),
   operations: z.record(operationalStateSchema), seed: z.number().int().min(1).max(0xffffffff),
   lastBattleId: z.number().int().min(0).max(MAX_TURN), battles: z.array(battleReportSchema).max(12),
-  diplomacy: diplomacyStateSchema,
+  diplomacy: multiDiplomacyStateSchema,
 }).strict().superRefine((state, context) => {
   const fail = () => context.addIssue({ code: z.ZodIssueCode.custom, message: 'Нарушена целостность военной кампании' });
   const worlds = state.session.galaxy.systems;
@@ -112,6 +112,14 @@ export const conquestSchema = z.object({
   const participants = refs.map(participant => participant.id);
   const sameKeys = (record: Record<string, unknown>) =>
     Object.keys(record).sort().join('\n') === [...participants].sort().join('\n');
+  const expectedPairs = participants.flatMap((first, index) =>
+    participants.slice(index + 1).map(second => diplomacyPairKey(first, second)));
+  if (state.diplomacy.round !== state.session.schedule.round - 1 || !sameKeys(state.diplomacy.influence) ||
+      Object.keys(state.diplomacy.pairs).sort().join('\n') !== expectedPairs.sort().join('\n') ||
+      Object.entries(state.diplomacy.pairs).some(([key, pair]) =>
+        key !== pair.participants.join(':') || pair.round !== state.diplomacy.round)) {
+    fail(); return;
+  }
   // Ровно участники кампании: никаких чужих или недостающих ключей в любом record.
   if (!sameKeys(state.surveys) || !sameKeys(state.research) || !sameKeys(state.researchJournal) ||
     !sameKeys(state.projects) || !sameKeys(state.colonyOutput.reserves)) { fail(); return; }
@@ -218,7 +226,8 @@ export type ConquestErrorCode = SessionErrorCode | ProjectErrorCode | FoundingEr
   'NOT_SURVEYED' | 'ALREADY_SURVEYED' | 'ADAPTATION_REQUIRED' | 'DIPLOMACY_NO_CONTACT' | 'DIPLOMACY_PENDING_LIMIT' |
   'DIPLOMACY_EXCHANGE_EMPTY' | 'DIPLOMACY_EXCHANGE_LIMIT' | 'DIPLOMACY_INSUFFICIENT_TREASURY' | 'DIPLOMACY_WAR_STATE' |
   'DIPLOMACY_PEACE_STATE' | 'DIPLOMACY_PROPOSAL_NOT_FOUND' | 'DIPLOMACY_NOT_RECIPIENT' | 'DIPLOMACY_NOT_AUTHOR' |
-  'DIPLOMACY_NOT_PENDING' | 'DIPLOMACY_PROPOSAL_EXPIRED' | 'DIPLOMACY_TREASURY_LIMIT';
+  'DIPLOMACY_NOT_PENDING' | 'DIPLOMACY_PROPOSAL_EXPIRED' | 'DIPLOMACY_TREASURY_LIMIT' |
+  'DIPLOMACY_PROPOSAL_ID_LIMIT' | 'DIPLOMACY_TREATY_ID_LIMIT' | 'DIPLOMACY_TREATY_LIMIT';
 const diplomacyCommandErrors: Record<string, ConquestErrorCode> = {
   'no-contact': 'DIPLOMACY_NO_CONTACT',
   'not-at-war': 'DIPLOMACY_PEACE_STATE',
@@ -234,6 +243,9 @@ const diplomacyCommandErrors: Record<string, ConquestErrorCode> = {
   'not-author': 'DIPLOMACY_NOT_AUTHOR',
   'not-pending': 'DIPLOMACY_NOT_PENDING',
   'expired': 'DIPLOMACY_PROPOSAL_EXPIRED',
+  'proposal-id-limit': 'DIPLOMACY_PROPOSAL_ID_LIMIT',
+  'treaty-id-limit': 'DIPLOMACY_TREATY_ID_LIMIT',
+  'treaty-limit': 'DIPLOMACY_TREATY_LIMIT',
 };
 export type FoundingNotice = { factionId: ParticipantId; systemId: SystemId; code: FoundingErrorCode };
 export type ConquestResult = { ok: true; state: Conquest; frames?: BattleFrame[]; notices?: FoundingNotice[];
@@ -259,15 +271,15 @@ export const conquestCommandSchema = z.union([
   z.object({ ...fields, kind: z.literal('research'), technologyId: researchIdSchema }).strict(),
   z.object({ ...fields, kind: z.literal('pauseResearch') }).strict(),
   z.object({ ...fields, kind: z.enum(['repairShip', 'resupplyShip']), shipId: z.number().int().positive().max(MAX_TURN), systemId: systemIdSchema }).strict(),
-  z.object({ ...fields, kind: z.literal('proposeDiplomacy'), offerKind: diplomacyProposalKindSchema,
+  z.object({ ...fields, kind: z.literal('proposeDiplomacy'), recipient: participantIdSchema, offerKind: diplomacyProposalKindSchema,
     payload: diplomacyPayloadSchema.nullable().default(null) }).strict(),
-  z.object({ ...fields, kind: z.literal('acceptDiplomacy'),
+  z.object({ ...fields, kind: z.literal('acceptDiplomacy'), counterpart: participantIdSchema,
     proposalId: z.number().int().min(1).max(DIPLOMACY_PROPOSAL_ID_LIMIT) }).strict(),
-  z.object({ ...fields, kind: z.literal('declineDiplomacy'),
+  z.object({ ...fields, kind: z.literal('declineDiplomacy'), counterpart: participantIdSchema,
     proposalId: z.number().int().min(1).max(DIPLOMACY_PROPOSAL_ID_LIMIT) }).strict(),
-  z.object({ ...fields, kind: z.literal('withdrawDiplomacy'),
+  z.object({ ...fields, kind: z.literal('withdrawDiplomacy'), counterpart: participantIdSchema,
     proposalId: z.number().int().min(1).max(DIPLOMACY_PROPOSAL_ID_LIMIT) }).strict(),
-  z.object({ ...fields, kind: z.literal('declareWar') }).strict()
+  z.object({ ...fields, kind: z.literal('declareWar'), counterpart: participantIdSchema }).strict()
 ]);
 export type ConquestCommand = z.infer<typeof conquestCommandSchema>;
 
@@ -352,7 +364,7 @@ export function createConquest(control: unknown = { mode: 'local' }, tree: unkno
     research: Object.fromEntries(participants.map(p => [p.id, createResearchState()])),
     researchJournal: Object.fromEntries(participants.map(p => [p.id, {}])),
     operations, seed, lastBattleId: 0, battles: [],
-    diplomacy: createInitialDiplomacyState() });
+    diplomacy: createMultiDiplomacyState(participants.map(participant => participant.id)) });
 }
 
 export function getConquestOutcome(state: Conquest): ConquestOutcome {
@@ -472,7 +484,15 @@ export function getConquestView(input: unknown, faction: ParticipantId) {
     enemies: state.session.ships.filter(ship => ship.factionId !== side && !ship.transit && visible.has(ship.systemId))
       .map(ship => ({ id: ship.id, systemId: ship.systemId, factionId: ship.factionId, hullId: ship.design.hullId })),
     battles: state.battles.filter(battle => battle.participants.some(ship => ship.factionId === side)),
-    diplomacy: getDiplomacyOwnView(state.diplomacy, diplomacySideOf(side, state), state.rules.diplomacy),
+    diplomacy: state.session.schedule.order.filter(other => other !== side &&
+      getDiplomacyPair(state.diplomacy, side, other).contact[side] !== null).map(other => ({
+      counterpart: other,
+      ...getDiplomacyOwnView(getDiplomacyPair(state.diplomacy, side, other), side,
+        state.rules.diplomacy, state.diplomacy.influence)
+    })),
+    uncontactedWars: state.session.schedule.order.filter(other => other !== side &&
+      getDiplomacyPair(state.diplomacy, side, other).contact[side] === null &&
+      getDiplomacyPair(state.diplomacy, side, other).war),
     totalHabitableWorlds: getGalaxyDefinition(state.session.galaxy).systems.filter(system => system.habitable).length,
     outcome: getConquestOutcome(state) };
 }
@@ -501,10 +521,14 @@ function reveal(state: Conquest): void {
       if (Object.prototype.hasOwnProperty.call(state.surveys[faction], id)) {
         state.surveys[faction][id] = getEnvironmentType(state.environment, id);
       }
-      if (system.ownerId !== null && system.ownerId !== faction) recordDiplomacyContact(state.diplomacy, diplomacySideOf(faction, state));
+      if (system.ownerId !== null && system.ownerId !== faction) {
+        recordDiplomacyContact(getDiplomacyPair(state.diplomacy, faction, system.ownerId), faction);
+      }
     }
-    if (state.session.ships.some(ship => ship.factionId !== faction && !ship.transit && visible.has(ship.systemId))) {
-      recordDiplomacyContact(state.diplomacy, diplomacySideOf(faction, state));
+    for (const ship of state.session.ships) {
+      if (ship.factionId !== faction && !ship.transit && visible.has(ship.systemId)) {
+        recordDiplomacyContact(getDiplomacyPair(state.diplomacy, faction, ship.factionId), faction);
+      }
     }
   }
 }
@@ -543,27 +567,21 @@ function foundColony(state: Conquest, faction: ParticipantId, target: SystemId):
   }
   return { quote, ...(workforceAdjustment ? { workforceAdjustment } : {}) };
 }
-/**
- * До Н17.4 дипломатия Н16 сохраняет принятую однопарную семантику: её состояние адресуется
- * сторонам blue/red, а граница conquest отображает участников позиционно (индекс 0 → blue,
- * остальные → red). Н17.4 переведёт дипломатию на пары участников.
- */
-function diplomacySideOf(participant: ParticipantId, state: Conquest): DiplomacyFactionId {
-  return getCampaignParticipants(state.session.galaxy).findIndex(item => item.id === participant) === 0 ? 'blue' : 'red';
-}
-
 function settleEncounters(state: Conquest, turn: number): BattleFrame[] | undefined {
   let frames: BattleFrame[] | undefined;
   for (const definition of getGalaxyDefinition(state.session.galaxy).systems) {
     const present = state.session.ships.filter(ship => !ship.transit && ship.systemId === definition.id);
     if (new Set(present.map(ship => ship.factionId)).size > 1) {
-      if (hasActiveArmistice(state.diplomacy)) continue;
       const seed = ((state.seed ^ Math.imul(turn, 2654435761) ^ (state.lastBattleId + 1)) >>> 0) || 1;
-      const result = resolveConquestBattle(present, state.operations, seed, state.battlePolicy);
-      frames = result.frames;
+      const result = resolveConquestBattle(present, state.operations, seed, state.battlePolicy,
+        (first, second) => !hasActiveArmistice(getDiplomacyPair(state.diplomacy, first, second)));
+      if (result.frames.length) frames = result.frames;
       for (const pair of result.pairs) {
         if (state.lastBattleId === MAX_TURN) throw new ConquestRuleError('Достигнут предел идентификаторов боёв');
-        if (!state.diplomacy.war) recordPeaceBattle(state.diplomacy, diplomacySideOf(pair.participants[0].factionId, state));
+        const first = pair.participants[0].factionId;
+        const second = pair.participants.find(participant => participant.factionId !== first)!.factionId;
+        const relation = getDiplomacyPair(state.diplomacy, first, second);
+        if (!relation.war) recordPeaceBattle(relation, first);
         state.battles.push({ id: ++state.lastBattleId, tacticalRules: 'design-combat-v1', turn, systemId: definition.id,
           winner: pair.winner, timedOut: pair.timedOut, participants: pair.participants, destroyed: pair.destroyed });
         state.battles = state.battles.slice(-12);
@@ -575,18 +593,21 @@ function settleEncounters(state: Conquest, turn: number): BattleFrame[] | undefi
       state.session.fleets.items = state.session.fleets.items.filter(fleet => fleet.shipIds.length >= 2);
     }
     const presentAfterEncounters = state.session.ships.filter(ship => !ship.transit && ship.systemId === definition.id);
-    const sides = new Set(presentAfterEncounters.map(ship => ship.factionId));
-    if (getEnvironmentType(state.environment, definition.id) !== 'barren' && sides.size === 1 && presentAfterEncounters.some(armed) &&
-      state.session.galaxy.systems.find(system => system.id === definition.id)!.ownerId !== null) {
-      if (hasActiveArmistice(state.diplomacy)) continue;
-      const owner = presentAfterEncounters[0].factionId;
-      const system = state.session.galaxy.systems.find(item => item.id === definition.id)!;
+    const system = state.session.galaxy.systems.find(item => item.id === definition.id)!;
+    const presentSides = new Set(presentAfterEncounters.map(ship => ship.factionId));
+    const owner = state.session.schedule.order.find(candidate => candidate !== system.ownerId &&
+      presentAfterEncounters.some(ship => ship.factionId === candidate && armed(ship)) &&
+      system.ownerId !== null && !hasActiveArmistice(getDiplomacyPair(state.diplomacy, candidate, system.ownerId)) &&
+      [...presentSides].every(other => other === candidate ||
+        hasActiveArmistice(getDiplomacyPair(state.diplomacy, candidate, other))));
+    if (getEnvironmentType(state.environment, definition.id) !== 'barren' && owner && system.ownerId !== null) {
       const previousOwner = system.ownerId;
       system.ownerId = owner;
       state.surveys[owner][system.id] = getEnvironmentType(state.environment, system.id);
       if (!system.exploredBy.includes(owner)) system.exploredBy.push(owner);
       if (previousOwner !== owner) {
-        if (!state.diplomacy.war) declareWarByCapture(state.diplomacy, diplomacySideOf(owner, state), state.rules.diplomacy);
+        const relation = getDiplomacyPair(state.diplomacy, owner, previousOwner);
+        if (!relation.war) declareWarByCapture(relation, owner, state.rules.diplomacy);
         state.colonyOutput.projects = state.colonyOutput.projects.filter(project => project.systemId !== system.id);
         state.colonyOutput.assignments[system.id] = emptyWorkforce();
         state.colonyOutput.production.orders = state.colonyOutput.production.orders
@@ -862,13 +883,22 @@ export function executeConquestAction(input: unknown, payload: unknown, automate
       }
       runColonyProductionCommand(state, command);
     } else if (command.kind === 'proposeDiplomacy') {
-      const proposalResult = proposeDiplomacy({ state: state.diplomacy, author: diplomacySideOf(faction, state), kind: command.offerKind,
+      if (command.recipient === faction || !state.session.schedule.order.includes(command.recipient)) {
+        throw new ConquestRuleError('Получатель не входит в другую сторону кампании', 'INVALID_COMMAND');
+      }
+      const pair = getDiplomacyPair(state.diplomacy, faction, command.recipient);
+      const proposalResult = proposeDiplomacy({ state: pair, author: faction, kind: command.offerKind,
         payload: command.payload, authorTreasury: state.session.treasuries[faction], rules: state.rules.diplomacy });
       if (!proposalResult.ok) throw new ConquestRuleError(proposalResult.reason, diplomacyCommandErrors[proposalResult.code] ?? 'RULE_REJECTED');
     } else if (command.kind === 'acceptDiplomacy') {
-      const other: DiplomacyFactionId = diplomacySideOf(faction, state) === 'blue' ? 'red' : 'blue';
-      const proposal = state.diplomacy.proposals.find(item => item.id === command.proposalId);
-      if (proposal && proposal.kind === 'exchange' && proposal.payload) {
+      const other = command.counterpart;
+      if (other === faction || !state.session.schedule.order.includes(other)) {
+        throw new ConquestRuleError('Участник не входит в другую сторону кампании', 'INVALID_COMMAND');
+      }
+      const pair = getDiplomacyPair(state.diplomacy, faction, other);
+      const proposal = pair.proposals.find(item => item.id === command.proposalId);
+      if (proposal && proposal.recipient === faction && proposal.status === 'pending' &&
+          pair.round < proposal.deadlineRound && proposal.kind === 'exchange' && proposal.payload) {
         // Ёмкость казни получателя проверяется до любых мутаций — обмен атомарен.
         const treasury = state.session.treasuries[faction];
         const next = { credits: treasury.credits + proposal.payload.credits,
@@ -877,7 +907,7 @@ export function executeConquestAction(input: unknown, payload: unknown, automate
           throw new ConquestRuleError('Получение превысит предел ресурсов; обмен отклонён целиком', 'DIPLOMACY_TREASURY_LIMIT');
         }
       }
-      const acceptResult = acceptDiplomacyProposal({ state: state.diplomacy, actor: diplomacySideOf(faction, state), proposalId: command.proposalId,
+      const acceptResult = acceptDiplomacyProposal({ state: pair, actor: faction, proposalId: command.proposalId,
         authorTreasury: state.session.treasuries[other], rules: state.rules.diplomacy });
       if (!acceptResult.ok) throw new ConquestRuleError(acceptResult.reason, diplomacyCommandErrors[acceptResult.code] ?? 'RULE_REJECTED');
       if (acceptResult.transfer) {
@@ -890,13 +920,22 @@ export function executeConquestAction(input: unknown, payload: unknown, automate
         treasurySchema.parse(treasury);
       }
     } else if (command.kind === 'declineDiplomacy') {
-      const declineResult = declineDiplomacyProposal(state.diplomacy, diplomacySideOf(faction, state), command.proposalId);
+      if (command.counterpart === faction || !state.session.schedule.order.includes(command.counterpart)) {
+        throw new ConquestRuleError('Участник не входит в другую сторону кампании', 'INVALID_COMMAND');
+      }
+      const declineResult = declineDiplomacyProposal(getDiplomacyPair(state.diplomacy, faction, command.counterpart), faction, command.proposalId);
       if (!declineResult.ok) throw new ConquestRuleError(declineResult.reason, diplomacyCommandErrors[declineResult.code] ?? 'RULE_REJECTED');
     } else if (command.kind === 'withdrawDiplomacy') {
-      const withdrawResult = withdrawDiplomacyProposal(state.diplomacy, diplomacySideOf(faction, state), command.proposalId);
+      if (command.counterpart === faction || !state.session.schedule.order.includes(command.counterpart)) {
+        throw new ConquestRuleError('Участник не входит в другую сторону кампании', 'INVALID_COMMAND');
+      }
+      const withdrawResult = withdrawDiplomacyProposal(getDiplomacyPair(state.diplomacy, faction, command.counterpart), faction, command.proposalId);
       if (!withdrawResult.ok) throw new ConquestRuleError(withdrawResult.reason, diplomacyCommandErrors[withdrawResult.code] ?? 'RULE_REJECTED');
     } else if (command.kind === 'declareWar') {
-      const warResult = declareDiplomacyWar(state.diplomacy, diplomacySideOf(faction, state), state.rules.diplomacy);
+      if (command.counterpart === faction || !state.session.schedule.order.includes(command.counterpart)) {
+        throw new ConquestRuleError('Участник не входит в другую сторону кампании', 'INVALID_COMMAND');
+      }
+      const warResult = declareDiplomacyWar(getDiplomacyPair(state.diplomacy, faction, command.counterpart), faction, state.rules.diplomacy);
       if (!warResult.ok) throw new ConquestRuleError(warResult.reason, diplomacyCommandErrors[warResult.code] ?? 'RULE_REJECTED');
     } else {
       let turnForecast: ConquestColonyOutputForecast | undefined;
@@ -922,23 +961,24 @@ export function executeConquestAction(input: unknown, payload: unknown, automate
           parsedState.data.population, faction, state.rules.colonyOutput,
           parsedState.data.session.ships.filter(ship => ship.factionId === faction).length, effects, state.environment,
           state.rules.buildings, treasuryBefore);
-        const coop = grantCoopBonus(state.diplomacy, diplomacySideOf(faction, state), state.rules.diplomacy);
-        const research = forecastResearch(parsedState.data, faction, output.forecast, coop.bonus);
+        const coopBonus = Object.values(state.diplomacy.pairs).filter(pair => pair.participants.includes(faction))
+          .reduce((sum, pair) => sum + grantCoopBonus(pair, faction, state.rules.diplomacy).bonus, 0);
+        const research = forecastResearch(parsedState.data, faction, output.forecast, coopBonus);
         state.colonyOutput = output.state;
         state.colonyOutput.reserves[faction].research = research.receipt.reserveAfter;
         state.research[faction] = research.state;
         if (research.receipt.completedId) state.researchJournal[faction][research.receipt.completedId] = command.expectedTurn;
         const culturePoints = output.forecast.production.reduce((sum, item) => sum + item.culturePoints, 0);
-        const cultureTransfer = computeCultureTransfer(state.diplomacy.influence[diplomacySideOf(faction, state)],
+        const cultureTransfer = computeCultureTransfer(state.diplomacy.influence[faction],
           culturePoints, state.rules.diplomacy);
-        state.diplomacy.influence[diplomacySideOf(faction, state)] += cultureTransfer.influenceDelta;
+        state.diplomacy.influence[faction] += cultureTransfer.influenceDelta;
         state.population = advancePopulation(parsedState.data.session.galaxy, state.population, faction, state.rules.population, effects, state.environment);
         const miningMinerals = miningYield(state, faction);
         state.session.treasuries[faction].minerals += miningMinerals;
         treasurySchema.parse(state.session.treasuries[faction]);
         frames = settleEncounters(state, command.expectedTurn);
         // Единая точка дипломатического раунда: endTurn последнего участника круга расписания.
-        if (state.session.schedule.round > roundBefore) advanceDiplomacyRound(state.diplomacy);
+        for (let round = roundBefore; round < state.session.schedule.round; round++) advanceMultiDiplomacyRound(state.diplomacy);
         state.colonyOutput.projects = state.colonyOutput.projects.filter(project =>
           project.kind !== 'refit' || state.session.ships.some(ship => ship.id === project.shipId));
         const completedWorldProjectIds: number[] = [];

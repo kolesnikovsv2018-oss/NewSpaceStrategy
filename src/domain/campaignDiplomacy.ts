@@ -1,12 +1,12 @@
 /**
- * campaignDiplomacy.ts — Н16: культурное влияние и дипломатия двух сторон.
+ * campaignDiplomacy.ts — дипломатия отдельной пары участников.
  *
  * Канонический контракт (план reports/2026-11-06/plan-n16.md):
- *  - общий раунд = пара ходов (blue + red); счётчик раундов растёт ровно после
- *    endTurn, завершающего red-ход; это единственная точка истечения сроков;
+ *  - общий раунд = полный круг расписания; истечение сроков происходит один раз
+ *    при переходе к следующему кругу;
  *  - первый контакт — односторонний факт визуального обнаружения; право предложения
  *    у видящей стороны; получатель легально узнаёт о контакте через предложение;
- *  - стартовое состояние: мир, доверие 0, репутация {blue:100, red:100}, влияние {blue:0, red:0};
+ *  - стартовое состояние: мир, доверие 0, репутация 100; влияние общее для участника;
  *  - война начинается явным объявлением или захватом чужой колонии в мире (casus belli);
  *    мир из войны — только согласованное перемирие (4 раунда);
  *  - бои в мире не объявляют войну (журнал), захват в мире объявляет войну сам;
@@ -17,11 +17,13 @@
  *    списания, accept повторно проверяет обе казны и атомарно проводит перевод;
  *  - сотрудничество (только мир): +25 очков науки за собственный ход, 4 хода,
  *    суммарный потолок 100 за договор, действует с принятого следующего own хода;
- *  - культура: за собственный ход переводится до 5 очков резерва культуры во влияние.
+ *  - культура: за собственный ход до 5 очков культурного выпуска добавляются во влияние.
  */
 import { z } from 'zod';
+import { participantIdSchema, type ParticipantId } from './campaign';
+import { MAX_TURN } from './campaignSchedule';
 
-export const DIPLOMACY_MAX_ROUND = 100;
+export const DIPLOMACY_MAX_ROUND = MAX_TURN;
 export const DIPLOMACY_PROPOSAL_ID_LIMIT = 10000;
 export const DIPLOMACY_TREATY_ID_LIMIT = 10000;
 export const DIPLOMACY_JOURNAL_LIMIT = 64;
@@ -29,12 +31,12 @@ export const DIPLOMACY_PROPOSAL_HISTORY_LIMIT = 24;
 export const DIPLOMACY_TREATY_HISTORY_LIMIT = 12;
 export const DIPLOMACY_AMOUNT_LIMIT = 10000;
 
-export type DiplomacyFactionId = 'blue' | 'red';
+export type DiplomacyFactionId = ParticipantId;
 export type DiplomacyProposalKind = 'armistice' | 'exchange' | 'coop';
 export type DiplomacyJournalKind = 'contact' | 'proposal' | 'accepted' | 'declined' | 'withdrawn' | 'expired'
   | 'battle-peace' | 'capture' | 'war-declared' | 'breach' | 'armistice-expired' | 'coop-ended';
 
-const factionSchema = z.enum(['blue', 'red']);
+const factionSchema = participantIdSchema;
 const sideValueSchema = z.number().int().min(0).max(100);
 const roundValueSchema = z.number().int().min(0).max(DIPLOMACY_MAX_ROUND);
 const futureRoundSchema = z.number().int().min(0).max(DIPLOMACY_MAX_ROUND + 20);
@@ -80,8 +82,8 @@ export const diplomacyTreatySchema = z.object({
   kind: z.enum(['armistice', 'coop']),
   acceptedRound: roundValueSchema,
   expiryRound: futureRoundSchema.nullable(),
-  coopTurnsLeft: z.object({ blue: coopTurnsSchema, red: coopTurnsSchema }).strict().nullable(),
-  coopBonusUsed: z.object({ blue: z.number().int().min(0), red: z.number().int().min(0) }).strict().nullable(),
+  coopTurnsLeft: z.record(factionSchema, coopTurnsSchema).nullable(),
+  coopBonusUsed: z.record(factionSchema, z.number().int().min(0)).nullable(),
   active: z.boolean(),
 }).strict().superRefine((treaty, context) => {
   if (treaty.kind === 'armistice') {
@@ -105,15 +107,15 @@ export const diplomacyJournalSchema = z.object({
 }).strict();
 
 export const diplomacyStateSchema = z.object({
+  participants: z.tuple([factionSchema, factionSchema]),
   round: roundValueSchema,
   war: z.boolean(),
   trust: z.number().int().min(-100).max(100),
-  reputation: z.object({ blue: sideValueSchema, red: sideValueSchema }).strict(),
-  influence: z.object({ blue: sideValueSchema, red: sideValueSchema }).strict(),
-  contact: z.object({ blue: nullRoundSchema, red: nullRoundSchema }).strict(),
+  reputation: z.record(factionSchema, sideValueSchema),
+  contact: z.record(factionSchema, nullRoundSchema),
   veto: z.object({
-    capture: z.object({ blue: nullRoundSchema, red: nullRoundSchema }).strict(),
-    breach: z.object({ blue: nullRoundSchema, red: nullRoundSchema }).strict(),
+    capture: z.record(factionSchema, nullRoundSchema),
+    breach: z.record(factionSchema, nullRoundSchema),
   }).strict(),
   nextProposalId: z.number().int().min(1).max(DIPLOMACY_PROPOSAL_ID_LIMIT + 1),
   nextTreatyId: z.number().int().min(1).max(DIPLOMACY_TREATY_ID_LIMIT + 1),
@@ -122,6 +124,27 @@ export const diplomacyStateSchema = z.object({
   treaties: z.array(diplomacyTreatySchema).max(DIPLOMACY_TREATY_HISTORY_LIMIT),
   journal: z.array(diplomacyJournalSchema).max(DIPLOMACY_JOURNAL_LIMIT),
 }).strict().superRefine((state, context) => {
+  const [first, second] = state.participants;
+  const sameKeys = (values: Record<string, unknown>) =>
+    Object.keys(values).sort().join('\n') === [...state.participants].sort().join('\n');
+  if (first >= second || !sameKeys(state.reputation) || !sameKeys(state.contact) ||
+      !sameKeys(state.veto.capture) || !sameKeys(state.veto.breach)) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: 'Неверные участники дипломатической пары' });
+  }
+  for (const proposal of state.proposals) {
+    if (!state.participants.includes(proposal.author) || !state.participants.includes(proposal.recipient)) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['proposals'], message: 'Предложение вне пары' });
+    }
+  }
+  for (const treaty of state.treaties) {
+    if (treaty.coopTurnsLeft !== null && !sameKeys(treaty.coopTurnsLeft) ||
+        treaty.coopBonusUsed !== null && !sameKeys(treaty.coopBonusUsed)) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['treaties'], message: 'Договор вне пары' });
+    }
+  }
+  if (state.journal.some(entry => entry.side !== null && !state.participants.includes(entry.side))) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['journal'], message: 'Журнал вне пары' });
+  }
   const pendingByAuthor = new Map<string, number>();
   for (const proposal of state.proposals) {
     if (proposal.status !== 'pending') continue;
@@ -163,9 +186,8 @@ export const diplomacyStateSchema = z.object({
     }
   }
   const futureMark = (mark: number | null) => mark !== null && mark > state.round;
-  if (futureMark(state.contact.blue) || futureMark(state.contact.red) ||
-    futureMark(state.veto.capture.blue) || futureMark(state.veto.capture.red) ||
-    futureMark(state.veto.breach.blue) || futureMark(state.veto.breach.red)) {
+  if (state.participants.some(side => futureMark(state.contact[side]) ||
+    futureMark(state.veto.capture[side]) || futureMark(state.veto.breach[side]))) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['veto'], message: 'Отметка из будущего раунда' });
   }
   for (const entry of state.journal) {
@@ -223,6 +245,43 @@ export type DiplomacyJournalEntry = z.infer<typeof diplomacyJournalSchema>;
 export type DiplomacyState = z.infer<typeof diplomacyStateSchema>;
 export type DiplomacyRules = z.infer<typeof diplomacyRulesSchema>;
 
+export const multiDiplomacyStateSchema = z.object({
+  round: roundValueSchema,
+  influence: z.record(factionSchema, sideValueSchema),
+  pairs: z.record(diplomacyStateSchema),
+}).strict();
+export type MultiDiplomacyState = z.infer<typeof multiDiplomacyStateSchema>;
+
+export function diplomacyPairKey(first: ParticipantId, second: ParticipantId): string {
+  if (first === second) throw new Error('Дипломатическая пара требует разных участников');
+  return [first, second].sort().join(':');
+}
+
+export function createMultiDiplomacyState(participants: readonly ParticipantId[]): MultiDiplomacyState {
+  const pairs: Record<string, DiplomacyState> = {};
+  for (let first = 0; first < participants.length; first++) {
+    for (let second = first + 1; second < participants.length; second++) {
+      const pair = createInitialDiplomacyState([participants[first], participants[second]]);
+      pairs[diplomacyPairKey(participants[first], participants[second])] = pair;
+    }
+  }
+  return multiDiplomacyStateSchema.parse({
+    round: 0, influence: Object.fromEntries(participants.map(id => [id, 0])), pairs
+  });
+}
+
+export function getDiplomacyPair(state: MultiDiplomacyState, first: ParticipantId, second: ParticipantId): DiplomacyState {
+  const pair = state.pairs[diplomacyPairKey(first, second)];
+  if (!pair) throw new Error('Дипломатическая пара отсутствует');
+  return pair;
+}
+
+export function advanceMultiDiplomacyRound(state: MultiDiplomacyState): void {
+  if (state.round >= DIPLOMACY_MAX_ROUND) throw new Error('Достигнут предел дипломатического раунда');
+  for (const pair of Object.values(state.pairs)) advanceDiplomacyRound(pair);
+  state.round++;
+}
+
 export type DiplomacyOperationResult = { ok: true } | { ok: false; code: string; reason: string };
 export interface DiplomacyTreasuryView { credits: number; minerals: number }
 
@@ -259,10 +318,8 @@ function clampInt(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
-const factionLabels: Record<DiplomacyFactionId, string> = { blue: 'Синие', red: 'Красные' };
-
 export function diplomacyFactionLabel(side: DiplomacyFactionId): string {
-  return factionLabels[side];
+  return side;
 }
 
 export function diplomacyProposalLabel(kind: DiplomacyProposalKind): string {
@@ -292,15 +349,17 @@ function trimTreaties(state: DiplomacyState): void {
   state.treaties = state.treaties.filter(treaty => !dropIds.has(treaty.id));
 }
 
-export function createInitialDiplomacyState(): DiplomacyState {
+export function createInitialDiplomacyState(participants: readonly [ParticipantId, ParticipantId]): DiplomacyState {
+  const [first, second] = [...participants].sort();
+  if (first === second) throw new Error('Дипломатическая пара требует разных участников');
   return {
+    participants: [first, second],
     round: 0,
     war: false,
     trust: 0,
-    reputation: { blue: 100, red: 100 },
-    influence: { blue: 0, red: 0 },
-    contact: { blue: null, red: null },
-    veto: { capture: { blue: null, red: null }, breach: { blue: null, red: null } },
+    reputation: { [first]: 100, [second]: 100 },
+    contact: { [first]: null, [second]: null },
+    veto: { capture: { [first]: null, [second]: null }, breach: { [first]: null, [second]: null } },
     nextProposalId: 1,
     nextTreatyId: 1,
     nextJournalId: 1,
@@ -311,9 +370,10 @@ export function createInitialDiplomacyState(): DiplomacyState {
 }
 
 export function recordDiplomacyContact(state: DiplomacyState, side: DiplomacyFactionId): void {
+  if (!state.participants.includes(side)) throw new Error('Участник не входит в дипломатическую пару');
   if (state.contact[side] !== null) return;
   state.contact[side] = state.round;
-  pushJournal(state, 'contact', side, `${factionLabels[side]} визуально обнаружили противника`);
+  pushJournal(state, 'contact', side, `${side} обнаружил другого участника`);
 }
 
 export function hasDiplomacyContact(state: DiplomacyState, side: DiplomacyFactionId): boolean {
@@ -333,6 +393,7 @@ export function hasActiveCoop(state: DiplomacyState): boolean {
 }
 
 export function canProposeDiplomacy(state: DiplomacyState, side: DiplomacyFactionId, kind: DiplomacyProposalKind, rules: DiplomacyRules): { allowed: boolean; code: string; reason: string } {
+  if (!state.participants.includes(side)) return { allowed: false, code: 'not-participant', reason: 'Участник не входит в пару' };
   if (!hasDiplomacyContact(state, side)) return { allowed: false, code: 'no-contact', reason: 'Нет контакта с другой стороной' };
   if (kind === 'armistice' && !state.war) return { allowed: false, code: 'not-at-war', reason: 'Перемирие возможно только в состоянии войны' };
   if (kind === 'coop' && state.war) return { allowed: false, code: 'war-blocks-coop', reason: 'Сотрудничество невозможно в состоянии войны' };
@@ -358,7 +419,10 @@ export function proposeDiplomacy(input: DiplomacyProposeInput): DiplomacyPropose
   const { state, author, kind, payload, authorTreasury, rules } = input;
   const gate = canProposeDiplomacy(state, author, kind, rules);
   if (!gate.allowed) return { ok: false, code: gate.code, reason: gate.reason };
-  const recipient: DiplomacyFactionId = author === 'blue' ? 'red' : 'blue';
+  if (state.nextProposalId > DIPLOMACY_PROPOSAL_ID_LIMIT) {
+    return { ok: false, code: 'proposal-id-limit', reason: 'Достигнут предел идентификаторов предложений' };
+  }
+  const recipient = state.participants.find(side => side !== author)!;
   let normalizedPayload: { credits: number; minerals: number } | null = null;
   if (kind === 'exchange') {
     if (payload === null || (payload.credits <= 0 && payload.minerals <= 0)) {
@@ -386,9 +450,9 @@ export function proposeDiplomacy(input: DiplomacyProposeInput): DiplomacyPropose
   state.proposals.push(proposal);
   if (state.contact[recipient] === null) {
     state.contact[recipient] = state.round;
-    pushJournal(state, 'contact', recipient, `${factionLabels[recipient]} узнали о противнике через предложение`);
+    pushJournal(state, 'contact', recipient, `${recipient} узнал об участнике через предложение`);
   }
-  pushJournal(state, 'proposal', author, `${factionLabels[author]} предложили ${diplomacyProposalLabel(kind)}`);
+  pushJournal(state, 'proposal', author, `${author} предложил ${diplomacyProposalLabel(kind)}`);
   trimResolvedProposals(state);
   return { ok: true, proposal };
 }
@@ -436,6 +500,14 @@ export function acceptDiplomacyProposal(input: DiplomacyAcceptInput): DiplomacyA
       return { ok: false, code: 'insufficient-treasury', reason: 'Недостаточно ресурсов в казне автора — обмен отклонён целиком' };
     }
   }
+  if (proposal.kind !== 'exchange') {
+    if (state.nextTreatyId > DIPLOMACY_TREATY_ID_LIMIT) {
+      return { ok: false, code: 'treaty-id-limit', reason: 'Достигнут предел идентификаторов договоров' };
+    }
+    if (state.treaties.filter(treaty => treaty.active).length >= DIPLOMACY_TREATY_HISTORY_LIMIT) {
+      return { ok: false, code: 'treaty-limit', reason: 'Достигнут предел активных договоров пары' };
+    }
+  }
   proposal.status = 'accepted';
   let treaty: DiplomacyTreaty | null = null;
   let transfer: { credits: number; minerals: number } | null = null;
@@ -459,8 +531,8 @@ export function acceptDiplomacyProposal(input: DiplomacyAcceptInput): DiplomacyA
       kind: 'coop',
       acceptedRound: state.round,
       expiryRound: null,
-      coopTurnsLeft: { blue: rules.coop.ownTurnsLimit, red: rules.coop.ownTurnsLimit },
-      coopBonusUsed: { blue: 0, red: 0 },
+      coopTurnsLeft: Object.fromEntries(state.participants.map(side => [side, rules.coop.ownTurnsLimit])),
+      coopBonusUsed: Object.fromEntries(state.participants.map(side => [side, 0])),
       active: true,
     };
     state.nextTreatyId += 1;
@@ -473,7 +545,7 @@ export function acceptDiplomacyProposal(input: DiplomacyAcceptInput): DiplomacyA
   const trustChange = proposal.kind === 'exchange' ? rules.trustChanges.exchangeAccepted
     : proposal.kind === 'coop' ? rules.trustChanges.coopAccepted : 0;
   if (trustChange !== 0) state.trust = clampInt(state.trust + trustChange, -100, 100);
-  pushJournal(state, 'accepted', actor, `${factionLabels[actor]} приняли предложение №${proposal.id} (${diplomacyProposalLabel(proposal.kind)})`);
+  pushJournal(state, 'accepted', actor, `${actor} принял предложение №${proposal.id} (${diplomacyProposalLabel(proposal.kind)})`);
   trimTreaties(state);
   return { ok: true, treaty, transfer };
 }
@@ -488,7 +560,7 @@ export function declineDiplomacyProposal(state: DiplomacyState, actor: Diplomacy
     return { ok: false, code: 'expired', reason: 'Срок предложения истёк' };
   }
   proposal.status = 'declined';
-  pushJournal(state, 'declined', actor, `${factionLabels[actor]} отклонили предложение №${proposal.id}`);
+  pushJournal(state, 'declined', actor, `${actor} отклонил предложение №${proposal.id}`);
   trimResolvedProposals(state);
   return { ok: true };
 }
@@ -499,7 +571,7 @@ export function withdrawDiplomacyProposal(state: DiplomacyState, actor: Diplomac
   if (proposal.author !== actor) return { ok: false, code: 'not-author', reason: 'Отозвать можно только своё предложение' };
   if (proposal.status !== 'pending') return { ok: false, code: 'not-pending', reason: 'Предложение уже обработано' };
   proposal.status = 'withdrawn';
-  pushJournal(state, 'withdrawn', actor, `${factionLabels[actor]} отозвали предложение №${proposal.id}`);
+  pushJournal(state, 'withdrawn', actor, `${actor} отозвал предложение №${proposal.id}`);
   trimResolvedProposals(state);
   return { ok: true };
 }
@@ -527,7 +599,7 @@ export function declareDiplomacyWar(state: DiplomacyState, side: DiplomacyFactio
   const hadArmistice = state.treaties.some(treaty => treaty.active && treaty.kind === 'armistice');
   deactivateTreatiesOnWar(state, side, 'объявление войны');
   expireConflictingPendingProposals(state);
-  pushJournal(state, 'breach', side, `${factionLabels[side]} объявляют войну${hadArmistice ? ', нарушив перемирие' : ''}`);
+  pushJournal(state, 'breach', side, `${side} объявил войну${hadArmistice ? ', нарушив перемирие' : ''}`);
   return { ok: true };
 }
 
@@ -538,12 +610,12 @@ export function declareWarByCapture(state: DiplomacyState, side: DiplomacyFactio
   state.veto.capture[side] = state.round;
   deactivateTreatiesOnWar(state, side, 'захват колонии в состоянии мира');
   expireConflictingPendingProposals(state);
-  pushJournal(state, 'capture', side, `${factionLabels[side]} захватили колонию в состоянии мира — война объявлена`);
+  pushJournal(state, 'capture', side, `${side} захватил колонию в состоянии мира — война объявлена`);
   return { declared: true };
 }
 
 export function recordPeaceBattle(state: DiplomacyState, attacker: DiplomacyFactionId): void {
-  pushJournal(state, 'battle-peace', attacker, `${factionLabels[attacker]} вступили в бой в состоянии мира (война не объявлена)`);
+  pushJournal(state, 'battle-peace', attacker, `${attacker} вступил в бой в состоянии мира (война не объявлена)`);
 }
 
 export function advanceDiplomacyRound(state: DiplomacyState): void {
@@ -573,24 +645,22 @@ export function advanceDiplomacyRound(state: DiplomacyState): void {
 
 export function grantCoopBonus(state: DiplomacyState, side: DiplomacyFactionId, rules: DiplomacyRules): { bonus: number } {
   if (state.war) return { bonus: 0 };
-  const treaty = state.treaties.find(item => item.active && item.kind === 'coop');
-  if (!treaty || treaty.coopTurnsLeft === null || treaty.coopBonusUsed === null) return { bonus: 0 };
-  if (state.round <= treaty.acceptedRound) return { bonus: 0 };
-  const turnsLeft = treaty.coopTurnsLeft[side];
-  if (turnsLeft <= 0) return { bonus: 0 };
-  const used = treaty.coopBonusUsed[side];
-  const bonus = Math.min(rules.coop.bonusPerOwnTurn, rules.coop.totalCap - used);
-  if (bonus <= 0) {
-    treaty.coopTurnsLeft[side] = 0;
-    return { bonus: 0 };
+  if (!state.participants.includes(side)) throw new Error('Участник не входит в дипломатическую пару');
+  let total = 0;
+  for (const treaty of state.treaties) {
+    if (!treaty.active || treaty.kind !== 'coop' || treaty.coopTurnsLeft === null ||
+        treaty.coopBonusUsed === null || state.round <= treaty.acceptedRound ||
+        treaty.coopTurnsLeft[side] <= 0) continue;
+    const bonus = Math.max(0, Math.min(rules.coop.bonusPerOwnTurn, rules.coop.totalCap - treaty.coopBonusUsed[side]));
+    treaty.coopTurnsLeft[side] = bonus ? treaty.coopTurnsLeft[side] - 1 : 0;
+    treaty.coopBonusUsed[side] += bonus;
+    total += bonus;
+    if (state.participants.every(participant => treaty.coopTurnsLeft![participant] === 0)) {
+      treaty.active = false;
+      pushJournal(state, 'coop-ended', null, `Сотрудничество №${treaty.id} завершено`);
+    }
   }
-  treaty.coopTurnsLeft[side] = turnsLeft - 1;
-  treaty.coopBonusUsed[side] = used + bonus;
-  if (treaty.coopTurnsLeft.blue === 0 && treaty.coopTurnsLeft.red === 0) {
-    treaty.active = false;
-    pushJournal(state, 'coop-ended', null, `Сотрудничество №${treaty.id} завершено`);
-  }
-  return { bonus };
+  return { bonus: total };
 }
 
 export function computeCultureTransfer(currentInfluence: number, culturePoints: number, rules: DiplomacyRules): { influenceDelta: number; cultureSpend: number } {
@@ -666,8 +736,10 @@ export interface DiplomacyOwnView {
   armisticeExpiryRound: number | null;
 }
 
-export function getDiplomacyOwnView(state: DiplomacyState, side: DiplomacyFactionId, rules: DiplomacyRules): DiplomacyOwnView {
-  const other: DiplomacyFactionId = side === 'blue' ? 'red' : 'blue';
+export function getDiplomacyOwnView(state: DiplomacyState, side: DiplomacyFactionId, rules: DiplomacyRules,
+  influence: Record<ParticipantId, number>): DiplomacyOwnView {
+  const other = state.participants.find(participant => participant !== side);
+  if (!other) throw new Error('Участник не входит в дипломатическую пару');
   const involvingSide = state.proposals.filter(proposal => proposal.author === side || proposal.recipient === side);
   const armistice = findActiveDiplomacyTreaty(state, 'armistice');
   return {
@@ -675,9 +747,9 @@ export function getDiplomacyOwnView(state: DiplomacyState, side: DiplomacyFactio
     war: state.war,
     trust: state.trust,
     ownReputation: state.reputation[side],
-    ownInfluence: state.influence[side],
+    ownInfluence: influence[side],
     otherReputation: state.reputation[other],
-    otherInfluence: state.influence[other],
+    otherInfluence: influence[other],
     otherVetoActive: vetoActive(state, other, rules),
     rules,
     contacted: hasDiplomacyContact(state, side),

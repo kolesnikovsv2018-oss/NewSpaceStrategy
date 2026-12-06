@@ -14,6 +14,8 @@ import { decodeGalaxyMap } from '../src/domain/galaxyMap';
 import * as browserGenerator from '../src/utils/BrowserGalaxyGenerator';
 import { getDefaultResearchTree } from '../src/domain/campaignResearch';
 import { paidToxicColony, workCommand } from './fixtures/colonyWork';
+import { generateGalaxy } from '../src/domain/galaxyGenerator';
+import { getDiplomacyPair, recordDiplomacyContact } from '../src/domain/campaignDiplomacy';
 
 vi.stubGlobal('Phaser', { Scene: class {} });
 const { ConquestScene } = await import('../src/scenes/ConquestScene');
@@ -81,7 +83,7 @@ function fixture(storage = new Map<string, string>(), initialize = true, width =
   const tasks: { callback: () => void; remove: ReturnType<typeof vi.fn> }[] = [];
   const scene = new ConquestScene();
   const owner = scene as unknown as { state: Conquest; phase: string; page: number; tab: string;
-    observer: 'player-01' | 'player-02'; selected: string; replace(state: Conquest): void; render(): void;
+    observer: Conquest['participants'][number]['id']; selected: string; replace(state: Conquest): void; render(): void;
     forwardEscape(event: Pick<KeyboardEvent, 'key' | 'defaultPrevented'>): void };
   const input = Object.assign(new EventEmitter(), { keyboard });
   Object.assign(scene, { cameras: { main: { width, height } }, input, events,
@@ -132,6 +134,29 @@ function distinctWorlds(): Conquest {
   ] };
   return conquestSchema.parse(state);
 }
+
+it.each([[1280, 720], [390, 844]] as const)('sends diplomacy to the chosen third participant on %s×%s', (width, height) => {
+  const generated = generateGalaxy({ worldCount: 12, participantCount: 3, seed: 41,
+    generatorVersion: 'galaxy-generator-v4', profileId: 'balanced-start-v4' });
+  if (!generated.ok) throw new Error(generated.message);
+  const state = createConquest(undefined, undefined, 41, generated.map);
+  recordDiplomacyContact(getDiplomacyPair(state.diplomacy, 'player-01', 'player-03'), 'player-01');
+  const test = fixture(new Map(), true, width, height);
+  test.owner.replace(state);
+  if (width === 1280) {
+    test.click('conquest-tab-diplomacy');
+    test.click('conquest-dip-target');
+    test.click('choice-1');
+    test.click('conquest-dip-coop');
+  } else {
+    test.click('conquest-dip-dialog');
+    test.click('choice-1');
+    test.click('choice-0');
+  }
+  expect(getDiplomacyPair(test.owner.state.diplomacy, 'player-01', 'player-03').proposals[0])
+    .toMatchObject({ author: 'player-01', recipient: 'player-03', kind: 'coop' });
+  expect(getDiplomacyPair(test.owner.state.diplomacy, 'player-01', 'player-02').proposals).toEqual([]);
+});
 
 function chooseWorld(test: ReturnType<typeof fixture>, id: string, mode: 'list' | 'map', narrow: boolean): void {
   if (narrow) test.click('conquest-tab-map');
@@ -1005,6 +1030,59 @@ it('guards obsolete callbacks and consumes each scheduled AI ticket only once', 
   expect(test.owner.state.session.schedule.turn, `${test.owner.phase}: ${test.find('conquest-message').text}`).toBe(3);
 });
 
+it.each([[1280, 720], [390, 844]] as const)('sequences captured AI tickets and keeps observation separate from control at %sx%s', (width, height) => {
+  const generated = generateGalaxy({ worldCount: 12, participantCount: 3, seed: 41,
+    generatorVersion: 'galaxy-generator-v4', profileId: 'balanced-start-v4' });
+  if (!generated.ok) throw new Error(generated.message);
+  const state = createConquest({ mode: 'campaign', human: 'player-01', aiPolicy: 'conquest-v1' }, undefined, 41, generated.map);
+  const test = fixture(new Map(), true, width, height);
+  test.owner.replace(state);
+  const execute = vi.spyOn(ai, 'executeConquestAiTurn');
+  const showsAiPhase = () => test.nodes.some(node => !node.destroyed && node.text.includes('scheduled') &&
+    (node.text.includes('AI:') || node.text.includes('Компьютер:')));
+  const selectObserver = () => {
+    if (width < 1280) test.click('conquest-tab-actions');
+    test.click('conquest-side');
+  };
+
+  test.click('conquest-end');
+  expect(test.tasks).toHaveLength(1);
+  expect(test.owner.state.session.schedule.turn).toBe(2);
+  expect(showsAiPhase()).toBe(false);
+
+  selectObserver();
+  expect(test.owner.observer).toBe('player-02');
+  expect(test.owner.state.control).toEqual(state.control);
+  expect(test.owner.state.session.schedule.turn).toBe(2);
+  expect(showsAiPhase()).toBe(true);
+  test.click('conquest-resume');
+  expect(test.tasks[0].remove).toHaveBeenCalledOnce();
+  test.click('conquest-resume'); test.click('conquest-confirm');
+  test.tasks[0].callback();
+  expect(execute).not.toHaveBeenCalled();
+  test.tasks[1].callback();
+  expect(execute).toHaveBeenCalledTimes(1);
+  expect(execute.mock.calls[0]?.slice(1)).toEqual(['player-02', 2]);
+  expect(test.tasks).toHaveLength(3);
+  expect(test.owner.state.session.schedule).toMatchObject({ activeIndex: 2, turn: 3, round: 1 });
+  expect(showsAiPhase()).toBe(false);
+  selectObserver();
+  expect(test.owner.observer).toBe('player-03');
+  expect(showsAiPhase()).toBe(true);
+  test.tasks[2].callback();
+  expect(execute).toHaveBeenCalledTimes(2);
+  expect(test.owner.state.session.schedule).toMatchObject({ activeIndex: 0, turn: 4, round: 2 });
+  expect(test.tasks).toHaveLength(3);
+  expect(test.owner.state.control).toEqual(state.control);
+
+  const beforeTakeover = structuredClone(test.owner.state);
+  if (width < 1280) test.click('conquest-tab-actions');
+  test.click('conquest-takeover'); test.click('conquest-confirm');
+  expect(test.owner.state).toEqual({ ...beforeTakeover, control: { mode: 'local' } });
+  expect(test.find('conquest-end').input.enabled).toBe(true);
+  test.events.emit('shutdown');
+});
+
 it('save cancels AI before confirmation and cancel does not reschedule', () => {
   const test = fixture();
   test.click('conquest-new'); test.click('conquest-new-ai'); test.click('conquest-end');
@@ -1219,7 +1297,8 @@ it('mobile help pauses AI and completed controls stay readonly with inspection a
   const before = structuredClone(test.owner.state);
   test.click('conquest-help'); test.keyboard.emit('keydown-ESC'); test.tasks[0].callback();
   expect(test.owner.state).toEqual(before); expect(test.owner.phase).toBe('paused');
-  expect(test.find('conquest-status').text).toContain('paused');
+  expect(test.owner.phase).toBe('paused');
+  expect(test.find('conquest-status').text).not.toContain('paused');
   const completed = createConquest();
   for (const system of completed.session.galaxy.systems.filter(system => ['sol', 'eden', 'nexus', 'vega'].includes(system.id))) {
     system.ownerId = 'player-01'; if (!system.exploredBy.includes('player-01')) system.exploredBy.push('player-01');

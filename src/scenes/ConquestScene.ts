@@ -11,6 +11,7 @@ import { createColonizerDesign } from '../domain/civilianPresets';
 import type { BattleFrame } from '../domain/conquestBattle';
 import { getCampaignParticipants, type ParticipantId, type SystemId } from '../domain/campaign';
 import { getActiveParticipant } from '../domain/campaignSchedule';
+import { getConquestAiTurnSegment } from '../domain/campaignControl';
 import { MAX_GALAXY_WORLDS } from '../domain/galaxyMap';
 import type { DiplomacyProposal } from '../domain/campaignDiplomacy';
 import { generateBrowserGalaxy, createGalaxySeed } from '../utils/BrowserGalaxyGenerator';
@@ -46,6 +47,7 @@ export class ConquestScene extends Phaser.Scene {
   private root?: Phaser.GameObjects.Container;
   private page = 0;
   private choice = 0;
+  private diplomacyTarget?: ParticipantId;
   private selectedShips: number[] = [];
   private selectedGroup?: number;
   private message = '';
@@ -134,6 +136,7 @@ export class ConquestScene extends Phaser.Scene {
     this.selected = this.homeSelection();
     this.phase = this.isAiTurn() ? 'paused' : 'idle';
     this.tab = 'research'; this.page = 0; this.choice = 0;
+    this.diplomacyTarget = undefined;
     this.selectedShips = []; this.selectedGroup = undefined; this.frames = undefined; this.message = '';
     this.narrowSection = 'map';
     this.narrowWorkersOpen = false;
@@ -141,8 +144,12 @@ export class ConquestScene extends Phaser.Scene {
   }
 
   private isAiTurn(): boolean {
-    return !!this.state && this.state.control.mode === 'campaign' &&
-      getActiveParticipant(this.state.session.schedule) !== this.state.control.human && getConquestOutcome(this.state).status === 'ongoing';
+    return !!this.state && getConquestOutcome(this.state).status === 'ongoing' &&
+      getConquestAiTurnSegment(this.state.session.schedule, this.state.control).length > 0;
+  }
+
+  private isObservedAiTurn(): boolean {
+    return this.isAiTurn() && getActiveParticipant(this.state.session.schedule) === this.observer;
   }
 
   private homeSelection(): SystemId {
@@ -157,11 +164,6 @@ export class ConquestScene extends Phaser.Scene {
   private participantColor(id: ParticipantId | null): number {
     return id === null ? 0x8edfc1 : this.state.participants.find(participant => participant.id === id)?.color ?? 0x8edfc1;
   }
-  /** До Н17.4 дипломатия Н16 адресует стороны blue/red; отображение позиционное. */
-  private diplomacySideOf(id: ParticipantId): 'blue' | 'red' {
-    return this.state.session.schedule.order.indexOf(id) === 0 ? 'blue' : 'red';
-  }
-
   private selectSystem(id: SystemId): void {
     this.selected = id;
     this.selectedShips = []; this.selectedGroup = undefined; this.page = 0;
@@ -177,16 +179,25 @@ export class ConquestScene extends Phaser.Scene {
   private scheduleAi(): void {
     if (!this.isAiTurn() || this.disposed || this.ticket || isShipyardModalOpen(this)) return;
     const source = this.state;
+    const round = source.session.schedule.round;
+    const factionId = getActiveParticipant(source.session.schedule);
+    const expectedTurn = source.session.schedule.turn;
+    if (getConquestAiTurnSegment(source.session.schedule, source.control)[0] !== factionId) return;
     this.phase = 'scheduled';
     const ticket = this.time.delayedCall(0, () => {
       if (this.ticket !== ticket) return;
       this.ticket = undefined;
       if (this.disposed || this.state !== source || !this.isAiTurn() || isShipyardModalOpen(this)) return;
       this.phase = 'running';
-      const result = executeConquestAiTurn(source, getActiveParticipant(source.session.schedule), source.session.schedule.turn);
+      const result = executeConquestAiTurn(source, factionId, expectedTurn);
       if (this.disposed || this.state !== source) return;
+      const continueSegment = result.ok && result.state.session.schedule.round === round &&
+        getConquestOutcome(result.state).status === 'ongoing' &&
+        getConquestAiTurnSegment(result.state.session.schedule, result.state.control).length > 0;
       this.phase = result.ok ? 'idle' : 'failed';
       this.accept(result);
+      if (continueSegment) this.scheduleAi();
+      else if (result.ok && this.isAiTurn()) { this.phase = 'paused'; this.render(); }
     });
     this.ticket = ticket;
     this.render();
@@ -209,7 +220,7 @@ export class ConquestScene extends Phaser.Scene {
       }
       this.message = messages.join('; ');
       if (getConquestOutcome(this.state).status === 'completed') { this.pauseAi(); this.phase = 'idle'; }
-    } else this.message = result.message;
+    } else this.message = this.isAiTurn() && getActiveParticipant(this.state.session.schedule) !== this.observer ? '' : result.message;
     this.render();
   }
 
@@ -464,16 +475,17 @@ export class ConquestScene extends Phaser.Scene {
     this.control(870, 340, 'Справка', () => this.help(), 'conquest-help', true, 140);
     this.control(1080, 20, 'Выбрать мир', () => this.selectWorld(view), 'conquest-select-world', true, 170);
     if (this.state.control.mode === 'campaign') {
-      this.control(880, 20, 'Ручное управление', () => this.confirm('Передать красную сторону человеку?', () => this.replace(convertConquestToLocal(this.state))), 'conquest-takeover', true, 190);
+      this.control(880, 20, 'Ручное управление', () => this.confirm('Перейти к локальному управлению? Все стороны станут доступны для ручных ходов.',
+        () => this.replace(convertConquestToLocal(this.state))), 'conquest-takeover', true, 190);
     }
     const outcome = view.outcome;
     text(this, root, 24, 93, outcome.status === 'completed' ? `Победа: ${this.participantName(outcome.winner)}` :
       `Ход ${view.turn} · ${this.participantName(view.activeFactionId)}`, 18, outcome.status === 'completed' ? '#8edfc1' : '#e5efef').setName('conquest-status');
-    this.control(730, 84, this.participantName(this.observer), () => {
+    this.control(730, 84, `Наблюдение: ${this.participantName(this.observer)}`, () => {
       const order = this.state.session.schedule.order;
       this.observer = order[(order.indexOf(this.observer) + 1) % order.length];
       this.selectSystem(this.homeSelection());
-    }, 'conquest-side', this.state.control.mode === 'local');
+    }, 'conquest-side');
     if (this.isAiTurn()) {
       this.control(890, 84, this.ticket ? 'Пауза AI' : 'Продолжить AI', () => {
         if (this.ticket) { this.pauseAi(); this.render(); } else this.confirm('Выполнить ход компьютера?', () => this.scheduleAi());
@@ -491,7 +503,8 @@ export class ConquestScene extends Phaser.Scene {
       selected.ownerId === this.observer ? 'своя колония' : selected.ownerId ? 'чужая колония' : 'свободный мир'} · ${this.environmentLabel(view)}`, 14), 510);
     text(this, root, 740, 261, this.populationLabel(view) ??
       `Свои корабли: ${view.ships.filter(ship => !ship.transit && ship.systemId === this.selected).length} · видимые чужие: ${view.enemies.filter(ship => ship.systemId === this.selected).length}`, 14).setName('conquest-population');
-    text(this, root, 740, 290, this.isAiTurn() ? `Компьютер: ${this.phase}` : `Свои планеты: ${view.galaxy.systems.filter(system => system.visibility === 'explored' && system.ownerId === this.observer).length} / ${view.totalHabitableWorlds}`, 14, '#8edfc1');
+    text(this, root, 740, 290, this.isObservedAiTurn() ? `Компьютер: ${this.phase}` :
+      `Свои планеты: ${view.galaxy.systems.filter(system => system.visibility === 'explored' && system.ownerId === this.observer).length} / ${view.totalHabitableWorlds}`, 14, '#8edfc1');
     this.control(1080, 281, 'Колонизировать', () => this.requestColonization(view), 'conquest-colonize',
       manual && !!view.colonization.find(item => item.systemId === this.selected)?.quote.ok, 170);
     this.control(890, 281, `Изучить ${view.surveyCost.credits}/${view.surveyCost.minerals}`,
@@ -703,7 +716,7 @@ export class ConquestScene extends Phaser.Scene {
     return `${names[proposal.kind]}${payload} · до раунда ${proposal.deadlineRound}`;
   }
 
-  private requestExchange(view: ConquestView): void {
+  private requestExchange(view: ConquestView, recipient: ParticipantId): void {
     const variants = [
       { credits: Math.floor(view.treasury.credits / 4), minerals: Math.floor(view.treasury.minerals / 4) },
       { credits: Math.floor(view.treasury.credits / 2), minerals: Math.floor(view.treasury.minerals / 2) }
@@ -714,16 +727,31 @@ export class ConquestScene extends Phaser.Scene {
       label: `Отдать ${payload.credits} кр / ${payload.minerals} мин`, value: payload
     })), payload => {
       if (this.disposed || this.state !== source) return;
-      this.command({ kind: 'proposeDiplomacy', offerKind: 'exchange', payload });
+      this.command({ kind: 'proposeDiplomacy', recipient, offerKind: 'exchange', payload });
     });
   }
 
   private renderDiplomacy(view: ConquestView): void {
-    const dip = view.diplomacy;
     const order = this.state.session.schedule.order;
-    const other = this.participantName(order.find(id => id !== this.observer)!);
+    const target = this.diplomacyTarget && this.diplomacyTarget !== this.observer && order.includes(this.diplomacyTarget)
+      ? this.diplomacyTarget : order.find(id => id !== this.observer)!;
+    const dip = view.diplomacy.find(pair => pair.counterpart === target);
+    const other = this.participantName(target);
     const manual = view.outcome.status === 'ongoing' && view.activeFactionId === this.observer && !this.ticket &&
       this.phase !== 'running' && !(this.state.control.mode === 'campaign' && this.observer !== this.state.control.human);
+    if (order.length > 2) this.control(930, 565, `Адресат: ${other}`, () => {
+      const source = this.state;
+      chooseItem(this, 'Адресат дипломатии', order.filter(id => id !== this.observer).map(id => ({
+        label: this.participantName(id), value: id
+      })), id => { if (!this.disposed && this.state === source) { this.diplomacyTarget = id; this.render(); } });
+    }, 'conquest-dip-target', true, 295);
+    if (!dip) {
+      const war = view.uncontactedWars.includes(target);
+      text(this, this.root!, 24, 385, `${war ? 'Война, нет контакта' : 'Нет контакта'} с фракцией ${other}`, 17);
+      this.control(930, 517, 'Объявить войну', () => this.confirm('Объявить войну?', () =>
+        this.command({ kind: 'declareWar', counterpart: target })), 'conquest-dip-war', manual && !war, 295);
+      return;
+    }
     const canOffer = manual && dip.contacted && !dip.ownPending;
     text(this, this.root!, 24, 385, dip.war ? `Война с фракцией ${other}` :
       dip.armisticeExpiryRound !== null ? `Перемирие с фракцией ${other} · до раунда ${dip.armisticeExpiryRound}` :
@@ -732,34 +760,50 @@ export class ConquestScene extends Phaser.Scene {
       ` · влияние ${dip.ownInfluence} / ${dip.otherInfluence}${dip.otherVetoActive ? ` · вето на предложения ${other.toLowerCase()}` : ''}`, 14).setWordWrapWidth(890);
     dip.treaties.slice(-3).forEach((treaty, index) => {
       const details = treaty.kind === 'coop' && treaty.coopBonusUsed && treaty.coopTurnsLeft ?
-        ` · бонус ${treaty.coopBonusUsed[this.diplomacySideOf(this.observer)]} (${treaty.coopTurnsLeft[this.diplomacySideOf(this.observer)]} ходов)` : '';
+        ` · бонус ${treaty.coopBonusUsed[this.observer]} (${treaty.coopTurnsLeft[this.observer]} ходов)` : '';
       text(this, this.root!, 24, 442 + index * 22, `${treaty.kind === 'coop' ? 'Сотрудничество' : 'Перемирие'} · ${treaty.active ? 'активен' : 'завершён'}` +
         `${treaty.expiryRound !== null ? ` до раунда ${treaty.expiryRound}` : ''}${details}`, 14);
     });
     if (dip.incomingPending) {
       const proposal = dip.incomingPending;
-      this.control(24, 528, `Принять: ${this.proposalLabel(proposal)}`, () => this.command({ kind: 'acceptDiplomacy', proposalId: proposal.id }), 'conquest-dip-accept', manual, 440);
-      this.control(476, 528, 'Отклонить', () => this.command({ kind: 'declineDiplomacy', proposalId: proposal.id }), 'conquest-dip-decline', manual, 200);
+      this.control(24, 528, `Принять: ${this.proposalLabel(proposal)}`, () => this.command({ kind: 'acceptDiplomacy', counterpart: target, proposalId: proposal.id }), 'conquest-dip-accept', manual, 440);
+      this.control(476, 528, 'Отклонить', () => this.command({ kind: 'declineDiplomacy', counterpart: target, proposalId: proposal.id }), 'conquest-dip-decline', manual, 200);
     } else text(this, this.root!, 24, 528, 'Входящих предложений нет', 14);
     if (dip.ownPending) {
       const proposal = dip.ownPending;
-      this.control(24, 578, `Отозвать своё: ${this.proposalLabel(proposal)}`, () => this.command({ kind: 'withdrawDiplomacy', proposalId: proposal.id }), 'conquest-dip-withdraw', manual, 440);
+      this.control(24, 578, `Отозвать своё: ${this.proposalLabel(proposal)}`, () => this.command({ kind: 'withdrawDiplomacy', counterpart: target, proposalId: proposal.id }), 'conquest-dip-withdraw', manual, 440);
     } else text(this, this.root!, 24, 578, 'Своих предложений нет', 14);
-    this.control(930, 385, 'Предложить сотрудничество', () => this.command({ kind: 'proposeDiplomacy', offerKind: 'coop', payload: null }), 'conquest-dip-coop', canOffer && !dip.war, 295);
-    this.control(930, 429, 'Предложить обмен ресурсами', () => this.requestExchange(view), 'conquest-dip-exchange', canOffer && !dip.war, 295);
-    this.control(930, 473, 'Предложить перемирие', () => this.command({ kind: 'proposeDiplomacy', offerKind: 'armistice', payload: null }), 'conquest-dip-armistice', canOffer && dip.war, 295);
-    this.control(930, 517, 'Объявить войну', () => this.confirm('Объявить войну? Репутация −25, доверие −50, вето на приём ваших предложений 4 раунда.', () => this.command({ kind: 'declareWar' })), 'conquest-dip-war', manual && !dip.war, 295);
+    this.control(930, 385, 'Предложить сотрудничество', () => this.command({ kind: 'proposeDiplomacy', recipient: target, offerKind: 'coop', payload: null }), 'conquest-dip-coop', canOffer && !dip.war, 295);
+    this.control(930, 429, 'Предложить обмен ресурсами', () => this.requestExchange(view, target), 'conquest-dip-exchange', canOffer && !dip.war, 295);
+    this.control(930, 473, 'Предложить перемирие', () => this.command({ kind: 'proposeDiplomacy', recipient: target, offerKind: 'armistice', payload: null }), 'conquest-dip-armistice', canOffer && dip.war, 295);
+    this.control(930, 517, 'Объявить войну', () => this.confirm('Объявить войну? Репутация −25, доверие −50, вето на приём ваших предложений 4 раунда.', () => this.command({ kind: 'declareWar', counterpart: target })), 'conquest-dip-war', manual && !dip.war, 295);
     dip.journal.slice(-2).forEach((entry, index) => {
       text(this, this.root!, 24, 628 + index * 18, `Журнал: раунд ${entry.round} · ${entry.text}`, 14, '#8ea9c4').setWordWrapWidth(1200);
     });
   }
 
-  private openDiplomacy(view: ConquestView): void {
-    const dip = view.diplomacy;
-    const other = this.participantName(this.state.session.schedule.order.find(id => id !== this.observer)!);
+  private openDiplomacy(view: ConquestView, target?: ParticipantId): void {
+    const candidates = this.state.session.schedule.order.filter(id => id !== this.observer);
+    if (!target && candidates.length > 1) {
+      const source = this.state;
+      chooseItem(this, 'Адресат дипломатии', candidates.map(id => ({ label: this.participantName(id), value: id })),
+        id => { if (!this.disposed && this.state === source) this.openDiplomacy(view, id); });
+      return;
+    }
+    const counterpart = target ?? candidates[0];
+    const dip = view.diplomacy.find(pair => pair.counterpart === counterpart);
+    const other = this.participantName(counterpart);
     const manual = view.outcome.status === 'ongoing' && view.activeFactionId === this.observer && !this.ticket &&
       this.phase !== 'running' && !(this.state.control.mode === 'campaign' && this.observer !== this.state.control.human);
     const items: Array<{ label: string; value: 'accept' | 'decline' | 'withdraw' | 'coop' | 'exchange' | 'armistice' | 'war' }> = [];
+    if (!dip) {
+      if (view.uncontactedWars.includes(counterpart)) {
+        this.message = `Дипломатия: война с ${other}, контакта нет`; this.render(); return;
+      }
+      if (!manual) { this.message = `Дипломатия: контакта с ${other} нет`; this.render(); return; }
+      this.confirm(`Нет контакта с ${other}. Объявить войну?`, () => this.command({ kind: 'declareWar', counterpart }));
+      return;
+    }
     if (dip.incomingPending) {
       items.push({ label: `Принять: ${this.proposalLabel(dip.incomingPending)}`, value: 'accept' });
       items.push({ label: 'Отклонить входящее', value: 'decline' });
@@ -777,13 +821,13 @@ export class ConquestScene extends Phaser.Scene {
     const source = this.state;
     chooseItem(this, summary, items, action => {
       if (this.disposed || this.state !== source) return;
-      if (action === 'accept' && dip.incomingPending) this.command({ kind: 'acceptDiplomacy', proposalId: dip.incomingPending.id });
-      if (action === 'decline' && dip.incomingPending) this.command({ kind: 'declineDiplomacy', proposalId: dip.incomingPending.id });
-      if (action === 'withdraw' && dip.ownPending) this.command({ kind: 'withdrawDiplomacy', proposalId: dip.ownPending.id });
-      if (action === 'coop') this.command({ kind: 'proposeDiplomacy', offerKind: 'coop', payload: null });
-      if (action === 'armistice') this.command({ kind: 'proposeDiplomacy', offerKind: 'armistice', payload: null });
-      if (action === 'exchange') this.requestExchange(view);
-      if (action === 'war') this.confirm('Объявить войну? Репутация −25, доверие −50, вето на приём ваших предложений 4 раунда.', () => this.command({ kind: 'declareWar' }));
+      if (action === 'accept' && dip.incomingPending) this.command({ kind: 'acceptDiplomacy', counterpart, proposalId: dip.incomingPending.id });
+      if (action === 'decline' && dip.incomingPending) this.command({ kind: 'declineDiplomacy', counterpart, proposalId: dip.incomingPending.id });
+      if (action === 'withdraw' && dip.ownPending) this.command({ kind: 'withdrawDiplomacy', counterpart, proposalId: dip.ownPending.id });
+      if (action === 'coop') this.command({ kind: 'proposeDiplomacy', recipient: counterpart, offerKind: 'coop', payload: null });
+      if (action === 'armistice') this.command({ kind: 'proposeDiplomacy', recipient: counterpart, offerKind: 'armistice', payload: null });
+      if (action === 'exchange') this.requestExchange(view, counterpart);
+      if (action === 'war') this.confirm('Объявить войну? Репутация −25, доверие −50, вето на приём ваших предложений 4 раунда.', () => this.command({ kind: 'declareWar', counterpart }));
     });
   }
 
@@ -1036,7 +1080,7 @@ export class ConquestScene extends Phaser.Scene {
     const manual = view.outcome.status === 'ongoing' && view.activeFactionId === this.observer && !this.ticket &&
       this.phase !== 'running' && !(this.state.control.mode === 'campaign' && this.observer !== this.state.control.human);
     label(12, view.outcome.status === 'completed' ? `Победа: ${this.participantName(view.outcome.winner)} · только просмотр` :
-      `Ход ${view.turn} · ${this.participantName(view.activeFactionId)}${this.isAiTurn() ? ` · AI: ${this.phase}` : ''}`, 'conquest-status');
+      `Ход ${view.turn} · ${this.participantName(view.activeFactionId)}${this.isObservedAiTurn() ? ` · AI: ${this.phase}` : ''}`, 'conquest-status');
     label(44, `Кредиты ${view.treasury.credits} · Минералы ${view.treasury.minerals}`);
     const half = (width - 8) / 2;
     const topThird = Math.floor((width - 16) / 3);
@@ -1080,14 +1124,14 @@ export class ConquestScene extends Phaser.Scene {
       control(396, `Наблюдение: ${this.participantName(this.observer)}`, () => {
         const order = this.state.session.schedule.order;
         this.observer = order[(order.indexOf(this.observer) + 1) % order.length]; this.selectSystem(this.homeSelection());
-      }, 'conquest-side', this.state.control.mode === 'local');
+      }, 'conquest-side');
       if (this.isAiTurn()) control(448, this.ticket ? 'Пауза AI' : 'Продолжить AI', () => {
         if (this.ticket) { this.pauseAi(); this.render(); } else this.confirm('Выполнить ход компьютера?', () => this.scheduleAi());
       }, 'conquest-resume');
       else if (this.state.control.mode === 'local') control(448, 'AI: один ход', () => this.confirm('Поручить один ход компьютеру?', () => {
         this.accept(executeConquestAiTurn(this.state, this.observer, this.state.session.schedule.turn));
       }), 'conquest-ai', manual);
-      if (this.state.control.mode === 'campaign') control(500, 'Ручное управление', () => this.confirm('Передать сторону человека компьютеру?',
+      if (this.state.control.mode === 'campaign') control(500, 'Ручное управление', () => this.confirm('Перейти к локальному управлению? Все стороны станут доступны для ручных ходов.',
         () => this.replace(convertConquestToLocal(this.state))), 'conquest-takeover');
       control(552, 'Меню', () => this.escape(), 'conquest-menu');
       const budget = view.economyForecast;

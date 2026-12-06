@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
   advanceDiplomacyRound, acceptDiplomacyProposal, canProposeDiplomacy, computeCultureTransfer,
-  createInitialDiplomacyState, declareDiplomacyWar, declareWarByCapture, declineDiplomacyProposal,
+  createInitialDiplomacyState, getDiplomacyPair, declareDiplomacyWar, declareWarByCapture, declineDiplomacyProposal,
   diplomacyStateSchema, evaluateAgreementScore, getDiplomacyOwnView, grantCoopBonus, hasActiveArmistice,
   proposeDiplomacy, recordDiplomacyContact, shouldAcceptDiplomacyProposal, vetoActive, withdrawDiplomacyProposal,
   DIPLOMACY_PROPOSAL_HISTORY_LIMIT, defaultDiplomacyRules,
+  DIPLOMACY_PROPOSAL_ID_LIMIT, DIPLOMACY_TREATY_ID_LIMIT, DIPLOMACY_TREATY_HISTORY_LIMIT,
   type DiplomacyState,
 } from '../src/domain/campaignDiplomacy';
-import { createConquest, executeConquestCommand, type Conquest, type ConquestCommand } from '../src/domain/conquest';
+import { createConquest, executeConquestCommand, getConquestView, conquestSchema, type Conquest, type ConquestCommand } from '../src/domain/conquest';
+import { generateGalaxy } from '../src/domain/galaxyGenerator';
+import { createDesign } from '../src/domain/shipDesign';
+import { createOperationalState } from '../src/domain/campaignOperations';
 import { decodeConquestSave, encodeConquestSave } from '../src/utils/ConquestSaveManager';
 import { activeOf } from './fixtures/conquestSides';
 
@@ -21,21 +25,21 @@ function ok<T extends { ok: boolean; reason?: string }>(result: T): Extract<T, {
 }
 
 function contactedState(war = false): DiplomacyState {
-  const state = createInitialDiplomacyState();
-  recordDiplomacyContact(state, 'blue');
-  recordDiplomacyContact(state, 'red');
-  if (war) ok(declareDiplomacyWar(state, 'blue', rules));
+  const state = createInitialDiplomacyState(['player-01', 'player-02']);
+  recordDiplomacyContact(state, 'player-01');
+  recordDiplomacyContact(state, 'player-02');
+  if (war) ok(declareDiplomacyWar(state, 'player-01', rules));
   return state;
 }
 
 describe('campaignDiplomacy state invariants', () => {
   it('starts at peace with neutral counters and empty history', () => {
-    const state = createInitialDiplomacyState();
+    const state = createInitialDiplomacyState(['player-01', 'player-02']);
     expect(state).toMatchObject({
       round: 0, war: false, trust: 0,
-      reputation: { blue: 100, red: 100 }, influence: { blue: 0, red: 0 },
-      contact: { blue: null, red: null },
-      veto: { capture: { blue: null, red: null }, breach: { blue: null, red: null } },
+      reputation: { 'player-01': 100, 'player-02': 100 },
+      contact: { 'player-01': null, 'player-02': null },
+      veto: { capture: { 'player-01': null, 'player-02': null }, breach: { 'player-01': null, 'player-02': null } },
       nextProposalId: 1, nextTreatyId: 1, nextJournalId: 1,
       proposals: [], treaties: [], journal: [],
     });
@@ -43,32 +47,32 @@ describe('campaignDiplomacy state invariants', () => {
   });
 
   it('first contact is one-sided, idempotent and journalled', () => {
-    const state = createInitialDiplomacyState();
+    const state = createInitialDiplomacyState(['player-01', 'player-02']);
     expect(state.journal).toHaveLength(0);
-    recordDiplomacyContact(state, 'blue');
-    expect(state.contact.blue).toBe(0);
-    expect(state.contact.red).toBeNull();
+    recordDiplomacyContact(state, 'player-01');
+    expect(state.contact['player-01']).toBe(0);
+    expect(state.contact['player-02']).toBeNull();
     const journalAfterFirst = state.journal.length;
-    recordDiplomacyContact(state, 'blue');
+    recordDiplomacyContact(state, 'player-01');
     expect(state.journal).toHaveLength(journalAfterFirst);
     advanceDiplomacyRound(state);
-    recordDiplomacyContact(state, 'red');
-    expect(state.contact.red).toBe(1);
+    recordDiplomacyContact(state, 'player-02');
+    expect(state.contact['player-02']).toBe(1);
     expect(state.journal.filter(entry => entry.kind === 'contact')).toHaveLength(2);
   });
 
   it('proposal contact propagates to the recipient who did not see the enemy', () => {
-    const state = createInitialDiplomacyState();
-    recordDiplomacyContact(state, 'blue');
-    ok(proposeDiplomacy({ state, author: 'blue', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }));
-    expect(state.contact.red).toBe(0);
-    expect(state.journal.some(entry => entry.kind === 'contact' && entry.side === 'red')).toBe(true);
+    const state = createInitialDiplomacyState(['player-01', 'player-02']);
+    recordDiplomacyContact(state, 'player-01');
+    ok(proposeDiplomacy({ state, author: 'player-01', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }));
+    expect(state.contact['player-02']).toBe(0);
+    expect(state.journal.some(entry => entry.kind === 'contact' && entry.side === 'player-02')).toBe(true);
   });
 
   it('state schema rejects double pending proposals per author and war with active treaties', () => {
     const state = contactedState();
-    state.proposals.push({ id: 1, author: 'blue', recipient: 'red', kind: 'coop', payload: null, status: 'pending', createdRound: 0, deadlineRound: 4 });
-    state.proposals.push({ id: 2, author: 'blue', recipient: 'red', kind: 'exchange', payload: { credits: 10, minerals: 10 }, status: 'pending', createdRound: 0, deadlineRound: 4 });
+    state.proposals.push({ id: 1, author: 'player-01', recipient: 'player-02', kind: 'coop', payload: null, status: 'pending', createdRound: 0, deadlineRound: 4 });
+    state.proposals.push({ id: 2, author: 'player-01', recipient: 'player-02', kind: 'exchange', payload: { credits: 10, minerals: 10 }, status: 'pending', createdRound: 0, deadlineRound: 4 });
     expect(diplomacyStateSchema.safeParse(state).success).toBe(false);
     const warm = contactedState(true);
     warm.treaties.push({ id: 1, kind: 'armistice', acceptedRound: 0, expiryRound: 4, coopTurnsLeft: null, coopBonusUsed: null, active: true });
@@ -77,71 +81,96 @@ describe('campaignDiplomacy state invariants', () => {
 });
 
 describe('campaignDiplomacy proposals', () => {
+  it('rejects exhausted identifiers and a full set of active treaties before mutation', () => {
+    const state = contactedState();
+    state.nextProposalId = DIPLOMACY_PROPOSAL_ID_LIMIT + 1;
+    const before = structuredClone(state);
+    expect(proposeDiplomacy({ state, author: 'player-01', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }))
+      .toMatchObject({ ok: false, code: 'proposal-id-limit' });
+    expect(state).toEqual(before);
+    state.nextProposalId = 1;
+    const proposal = ok(proposeDiplomacy({ state, author: 'player-01', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }));
+    state.nextTreatyId = DIPLOMACY_TREATY_ID_LIMIT + 1;
+    const beforeId = structuredClone(state);
+    expect(acceptDiplomacyProposal({ state, actor: 'player-02', proposalId: proposal.proposal.id, authorTreasury: richTreasury, rules }))
+      .toMatchObject({ ok: false, code: 'treaty-id-limit' });
+    expect(state).toEqual(beforeId);
+    state.nextTreatyId = DIPLOMACY_TREATY_HISTORY_LIMIT + 1;
+    state.treaties = Array.from({ length: DIPLOMACY_TREATY_HISTORY_LIMIT }, (_, index) => ({
+      id: index + 1, kind: 'coop' as const, acceptedRound: 0, expiryRound: null,
+      coopTurnsLeft: { 'player-01': 4, 'player-02': 4 }, coopBonusUsed: { 'player-01': 0, 'player-02': 0 }, active: true,
+    }));
+    const full = structuredClone(state);
+    expect(acceptDiplomacyProposal({ state, actor: 'player-02', proposalId: proposal.proposal.id, authorTreasury: richTreasury, rules }))
+      .toMatchObject({ ok: false, code: 'treaty-limit' });
+    expect(state).toEqual(full);
+  });
+
   it('propose gates enforce contact, war state and pending limits', () => {
-    const state = createInitialDiplomacyState();
-    expect(proposeDiplomacy({ state, author: 'blue', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }))
+    const state = createInitialDiplomacyState(['player-01', 'player-02']);
+    expect(proposeDiplomacy({ state, author: 'player-01', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }))
       .toMatchObject({ ok: false, code: 'no-contact' });
-    expect(canProposeDiplomacy(state, 'blue', 'coop', rules)).toMatchObject({ allowed: false, code: 'no-contact' });
-    recordDiplomacyContact(state, 'blue');
-    expect(proposeDiplomacy({ state, author: 'blue', kind: 'armistice', payload: null, authorTreasury: richTreasury, rules }))
+    expect(canProposeDiplomacy(state, 'player-01', 'coop', rules)).toMatchObject({ allowed: false, code: 'no-contact' });
+    recordDiplomacyContact(state, 'player-01');
+    expect(proposeDiplomacy({ state, author: 'player-01', kind: 'armistice', payload: null, authorTreasury: richTreasury, rules }))
       .toMatchObject({ ok: false, code: 'not-at-war' });
-    const pending = ok(proposeDiplomacy({ state, author: 'blue', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }));
-    expect(pending.proposal).toMatchObject({ id: 1, author: 'blue', recipient: 'red', kind: 'coop', payload: null, status: 'pending', createdRound: 0, deadlineRound: 4 });
-    expect(proposeDiplomacy({ state, author: 'blue', kind: 'exchange', payload: { credits: 10, minerals: 10 }, authorTreasury: richTreasury, rules }))
+    const pending = ok(proposeDiplomacy({ state, author: 'player-01', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }));
+    expect(pending.proposal).toMatchObject({ id: 1, author: 'player-01', recipient: 'player-02', kind: 'coop', payload: null, status: 'pending', createdRound: 0, deadlineRound: 4 });
+    expect(proposeDiplomacy({ state, author: 'player-01', kind: 'exchange', payload: { credits: 10, minerals: 10 }, authorTreasury: richTreasury, rules }))
       .toMatchObject({ ok: false, code: 'pending-limit' });
-    recordDiplomacyContact(state, 'red');
-    expect(proposeDiplomacy({ state, author: 'red', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }).ok).toBe(true);
+    recordDiplomacyContact(state, 'player-02');
+    expect(proposeDiplomacy({ state, author: 'player-02', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }).ok).toBe(true);
   });
 
   it('exchange propose validates payload and treasury without deducting', () => {
     const state = contactedState();
-    expect(proposeDiplomacy({ state, author: 'blue', kind: 'exchange', payload: null, authorTreasury: richTreasury, rules }))
+    expect(proposeDiplomacy({ state, author: 'player-01', kind: 'exchange', payload: null, authorTreasury: richTreasury, rules }))
       .toMatchObject({ ok: false, code: 'exchange-empty' });
-    expect(proposeDiplomacy({ state, author: 'blue', kind: 'exchange', payload: { credits: 10001, minerals: 0 }, authorTreasury: richTreasury, rules }))
+    expect(proposeDiplomacy({ state, author: 'player-01', kind: 'exchange', payload: { credits: 10001, minerals: 0 }, authorTreasury: richTreasury, rules }))
       .toMatchObject({ ok: false, code: 'exchange-limit' });
-    expect(proposeDiplomacy({ state, author: 'blue', kind: 'exchange', payload: { credits: 50, minerals: 0 }, authorTreasury: poorTreasury, rules }))
+    expect(proposeDiplomacy({ state, author: 'player-01', kind: 'exchange', payload: { credits: 50, minerals: 0 }, authorTreasury: poorTreasury, rules }))
       .toMatchObject({ ok: false, code: 'insufficient-treasury' });
     expect(state.proposals).toHaveLength(0);
     expect(richTreasury).toEqual({ credits: 1000, minerals: 500 });
-    const proposed = ok(proposeDiplomacy({ state, author: 'blue', kind: 'exchange', payload: { credits: 100, minerals: 50 }, authorTreasury: richTreasury, rules }));
+    const proposed = ok(proposeDiplomacy({ state, author: 'player-01', kind: 'exchange', payload: { credits: 100, minerals: 50 }, authorTreasury: richTreasury, rules }));
     expect(proposed.proposal.payload).toEqual({ credits: 100, minerals: 50 });
     expect(richTreasury).toEqual({ credits: 1000, minerals: 500 });
   });
 
   it('accept/decline/withdraw enforce roles, pending state and expiry', () => {
     const state = contactedState();
-    const proposed = ok(proposeDiplomacy({ state, author: 'blue', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }));
+    const proposed = ok(proposeDiplomacy({ state, author: 'player-01', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }));
     const id = proposed.proposal.id;
-    expect(acceptDiplomacyProposal({ state, actor: 'blue', proposalId: id, authorTreasury: richTreasury, rules }))
+    expect(acceptDiplomacyProposal({ state, actor: 'player-01', proposalId: id, authorTreasury: richTreasury, rules }))
       .toMatchObject({ ok: false, code: 'not-recipient' });
-    expect(declineDiplomacyProposal(state, 'blue', id)).toMatchObject({ ok: false, code: 'not-recipient' });
-    expect(withdrawDiplomacyProposal(state, 'red', id)).toMatchObject({ ok: false, code: 'not-author' });
-    expect(declineDiplomacyProposal(state, 'red', 99)).toMatchObject({ ok: false, code: 'not-found' });
-    expect(ok(withdrawDiplomacyProposal(state, 'blue', id)).ok).toBe(true);
+    expect(declineDiplomacyProposal(state, 'player-01', id)).toMatchObject({ ok: false, code: 'not-recipient' });
+    expect(withdrawDiplomacyProposal(state, 'player-02', id)).toMatchObject({ ok: false, code: 'not-author' });
+    expect(declineDiplomacyProposal(state, 'player-02', 99)).toMatchObject({ ok: false, code: 'not-found' });
+    expect(ok(withdrawDiplomacyProposal(state, 'player-01', id)).ok).toBe(true);
     expect(state.proposals[0].status).toBe('withdrawn');
-    expect(withdrawDiplomacyProposal(state, 'blue', id)).toMatchObject({ ok: false, code: 'not-pending' });
-    const late = ok(proposeDiplomacy({ state, author: 'blue', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }));
+    expect(withdrawDiplomacyProposal(state, 'player-01', id)).toMatchObject({ ok: false, code: 'not-pending' });
+    const late = ok(proposeDiplomacy({ state, author: 'player-01', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }));
     for (let round = 0; round < rules.proposalDeadlineRounds; round += 1) advanceDiplomacyRound(state);
     // advance автоистекает предложение: статус уже expired, операции отвечают not-pending (гейт статуса раньше срока).
     expect(state.proposals.find(item => item.id === late.proposal.id)?.status).toBe('expired');
-    expect(declineDiplomacyProposal(state, 'red', late.proposal.id)).toMatchObject({ ok: false, code: 'not-pending' });
-    expect(acceptDiplomacyProposal({ state, actor: 'red', proposalId: late.proposal.id, authorTreasury: richTreasury, rules }))
+    expect(declineDiplomacyProposal(state, 'player-02', late.proposal.id)).toMatchObject({ ok: false, code: 'not-pending' });
+    expect(acceptDiplomacyProposal({ state, actor: 'player-02', proposalId: late.proposal.id, authorTreasury: richTreasury, rules }))
       .toMatchObject({ ok: false, code: 'not-pending' });
     // Ленивый гейт срока: pending-предложение с наступившим дедлайном истекает при первой операции.
-    const stale = ok(proposeDiplomacy({ state, author: 'blue', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }));
+    const stale = ok(proposeDiplomacy({ state, author: 'player-01', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }));
     state.round = stale.proposal.deadlineRound;
-    expect(declineDiplomacyProposal(state, 'red', stale.proposal.id)).toMatchObject({ ok: false, code: 'expired' });
+    expect(declineDiplomacyProposal(state, 'player-02', stale.proposal.id)).toMatchObject({ ok: false, code: 'expired' });
     expect(state.proposals.find(item => item.id === stale.proposal.id)?.status).toBe('expired');
   });
 
   it('exchange accept is atomic: fails whole without touching pending state', () => {
     const state = contactedState();
-    const proposed = ok(proposeDiplomacy({ state, author: 'blue', kind: 'exchange', payload: { credits: 100, minerals: 50 }, authorTreasury: richTreasury, rules }));
+    const proposed = ok(proposeDiplomacy({ state, author: 'player-01', kind: 'exchange', payload: { credits: 100, minerals: 50 }, authorTreasury: richTreasury, rules }));
     const before = structuredClone(state);
-    expect(acceptDiplomacyProposal({ state, actor: 'red', proposalId: proposed.proposal.id, authorTreasury: poorTreasury, rules }))
+    expect(acceptDiplomacyProposal({ state, actor: 'player-02', proposalId: proposed.proposal.id, authorTreasury: poorTreasury, rules }))
       .toMatchObject({ ok: false, code: 'insufficient-treasury' });
     expect(state).toEqual(before);
-    const accepted = ok(acceptDiplomacyProposal({ state, actor: 'red', proposalId: proposed.proposal.id, authorTreasury: richTreasury, rules }));
+    const accepted = ok(acceptDiplomacyProposal({ state, actor: 'player-02', proposalId: proposed.proposal.id, authorTreasury: richTreasury, rules }));
     expect(accepted.transfer).toEqual({ credits: 100, minerals: 50 });
     expect(accepted.treaty).toBeNull();
     expect(state.proposals[0].status).toBe('accepted');
@@ -151,8 +180,8 @@ describe('campaignDiplomacy proposals', () => {
 
   it('armistice acceptance ends the war and schedules expiry', () => {
     const state = contactedState(true);
-    const proposed = ok(proposeDiplomacy({ state, author: 'blue', kind: 'armistice', payload: null, authorTreasury: richTreasury, rules }));
-    const accepted = ok(acceptDiplomacyProposal({ state, actor: 'red', proposalId: proposed.proposal.id, authorTreasury: richTreasury, rules }));
+    const proposed = ok(proposeDiplomacy({ state, author: 'player-01', kind: 'armistice', payload: null, authorTreasury: richTreasury, rules }));
+    const accepted = ok(acceptDiplomacyProposal({ state, actor: 'player-02', proposalId: proposed.proposal.id, authorTreasury: richTreasury, rules }));
     expect(state.war).toBe(false);
     expect(accepted.treaty).toMatchObject({ kind: 'armistice', acceptedRound: 0, expiryRound: rules.armisticeRounds, active: true });
     expect(state.trust).toBe(-50);
@@ -161,9 +190,9 @@ describe('campaignDiplomacy proposals', () => {
 
   it('coop acceptance creates a fresh treaty with per-side turns and trust gain', () => {
     const state = contactedState();
-    const proposed = ok(proposeDiplomacy({ state, author: 'blue', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }));
-    const accepted = ok(acceptDiplomacyProposal({ state, actor: 'red', proposalId: proposed.proposal.id, authorTreasury: richTreasury, rules }));
-    expect(accepted.treaty).toMatchObject({ kind: 'coop', acceptedRound: 0, expiryRound: null, coopTurnsLeft: { blue: 4, red: 4 }, coopBonusUsed: { blue: 0, red: 0 }, active: true });
+    const proposed = ok(proposeDiplomacy({ state, author: 'player-01', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }));
+    const accepted = ok(acceptDiplomacyProposal({ state, actor: 'player-02', proposalId: proposed.proposal.id, authorTreasury: richTreasury, rules }));
+    expect(accepted.treaty).toMatchObject({ kind: 'coop', acceptedRound: 0, expiryRound: null, coopTurnsLeft: { 'player-01': 4, 'player-02': 4 }, coopBonusUsed: { 'player-01': 0, 'player-02': 0 }, active: true });
     expect(state.trust).toBe(rules.trustChanges.coopAccepted);
     expect(state.war).toBe(false);
   });
@@ -172,49 +201,49 @@ describe('campaignDiplomacy proposals', () => {
 describe('campaignDiplomacy war and rounds', () => {
   it('declareDiplomacyWar applies breach costs, veto and deactivates treaties', () => {
     const state = contactedState();
-    const coop = ok(proposeDiplomacy({ state, author: 'blue', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }));
-    ok(acceptDiplomacyProposal({ state, actor: 'red', proposalId: coop.proposal.id, authorTreasury: richTreasury, rules }));
+    const coop = ok(proposeDiplomacy({ state, author: 'player-01', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }));
+    ok(acceptDiplomacyProposal({ state, actor: 'player-02', proposalId: coop.proposal.id, authorTreasury: richTreasury, rules }));
     expect(state.treaties[0].active).toBe(true);
-    ok(declareDiplomacyWar(state, 'red', rules));
+    ok(declareDiplomacyWar(state, 'player-02', rules));
     expect(state.war).toBe(true);
-    expect(state.reputation.red).toBe(75);
+    expect(state.reputation['player-02']).toBe(75);
     expect(state.trust).toBe(-40);
-    expect(state.veto.breach.red).toBe(0);
+    expect(state.veto.breach['player-02']).toBe(0);
     expect(state.treaties[0].active).toBe(false);
     expect(state.journal.some(entry => entry.kind === 'breach')).toBe(true);
     expect(state.journal.some(entry => entry.kind === 'coop-ended')).toBe(true);
-    expect(declareDiplomacyWar(state, 'blue', rules)).toMatchObject({ ok: false, code: 'already-at-war' });
+    expect(declareDiplomacyWar(state, 'player-01', rules)).toMatchObject({ ok: false, code: 'already-at-war' });
   });
 
   it('declareWarByCapture is a casus belli with its own veto mark and costs', () => {
     const state = contactedState();
-    const result = declareWarByCapture(state, 'red', rules);
+    const result = declareWarByCapture(state, 'player-02', rules);
     expect(result).toEqual({ declared: true });
     expect(state.war).toBe(true);
-    expect(state.veto.capture.red).toBe(0);
-    expect(state.veto.breach.red).toBeNull();
-    expect(state.reputation.red).toBe(75);
+    expect(state.veto.capture['player-02']).toBe(0);
+    expect(state.veto.breach['player-02']).toBeNull();
+    expect(state.reputation['player-02']).toBe(75);
     expect(state.trust).toBe(-50);
     expect(state.journal.some(entry => entry.kind === 'capture')).toBe(true);
-    expect(declareWarByCapture(state, 'red', rules)).toEqual({ declared: false });
+    expect(declareWarByCapture(state, 'player-02', rules)).toEqual({ declared: false });
   });
 
   it('breach veto window blocks the violator for vetoWindowRounds', () => {
     const state = contactedState(true);
-    expect(vetoActive(state, 'blue', rules)).toBe(true);
+    expect(vetoActive(state, 'player-01', rules)).toBe(true);
     advanceDiplomacyRound(state);
     advanceDiplomacyRound(state);
     advanceDiplomacyRound(state);
-    expect(vetoActive(state, 'blue', rules)).toBe(true);
+    expect(vetoActive(state, 'player-01', rules)).toBe(true);
     advanceDiplomacyRound(state);
-    expect(vetoActive(state, 'blue', rules)).toBe(false);
-    expect(vetoActive(state, 'red', rules)).toBe(false);
+    expect(vetoActive(state, 'player-01', rules)).toBe(false);
+    expect(vetoActive(state, 'player-02', rules)).toBe(false);
   });
 
   it('armistice expiry resumes the war exactly once at the deadline round', () => {
     const state = contactedState(true);
-    const proposed = ok(proposeDiplomacy({ state, author: 'blue', kind: 'armistice', payload: null, authorTreasury: richTreasury, rules }));
-    ok(acceptDiplomacyProposal({ state, actor: 'red', proposalId: proposed.proposal.id, authorTreasury: richTreasury, rules }));
+    const proposed = ok(proposeDiplomacy({ state, author: 'player-01', kind: 'armistice', payload: null, authorTreasury: richTreasury, rules }));
+    ok(acceptDiplomacyProposal({ state, actor: 'player-02', proposalId: proposed.proposal.id, authorTreasury: richTreasury, rules }));
     expect(state.war).toBe(false);
     expect(state.treaties[0]).toMatchObject({ kind: 'armistice', acceptedRound: 0, expiryRound: rules.armisticeRounds, active: true });
     for (let round = 1; round < rules.armisticeRounds; round += 1) advanceDiplomacyRound(state);
@@ -231,7 +260,7 @@ describe('campaignDiplomacy war and rounds', () => {
 
   it('proposal expiry happens at the deadline round and only once', () => {
     const state = contactedState();
-    const proposed = ok(proposeDiplomacy({ state, author: 'blue', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }));
+    const proposed = ok(proposeDiplomacy({ state, author: 'player-01', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }));
     for (let round = 1; round < rules.proposalDeadlineRounds; round += 1) advanceDiplomacyRound(state);
     expect(state.proposals.find(item => item.id === proposed.proposal.id)?.status).toBe('pending');
     advanceDiplomacyRound(state);
@@ -244,8 +273,8 @@ describe('campaignDiplomacy war and rounds', () => {
   it('history trimming keeps pending proposals and active treaties', () => {
     const state = contactedState();
     for (let cycle = 0; cycle < DIPLOMACY_PROPOSAL_HISTORY_LIMIT + 4; cycle += 1) {
-      const proposed = ok(proposeDiplomacy({ state, author: 'blue', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }));
-      ok(withdrawDiplomacyProposal(state, 'blue', proposed.proposal.id));
+      const proposed = ok(proposeDiplomacy({ state, author: 'player-01', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }));
+      ok(withdrawDiplomacyProposal(state, 'player-01', proposed.proposal.id));
     }
     expect(state.proposals.length).toBe(DIPLOMACY_PROPOSAL_HISTORY_LIMIT);
     expect(state.proposals.every(item => item.status !== 'pending')).toBe(true);
@@ -255,21 +284,21 @@ describe('campaignDiplomacy war and rounds', () => {
 describe('campaignDiplomacy cooperation and culture', () => {
   function coopTreatyState(): { state: DiplomacyState; treatyId: number } {
     const state = contactedState();
-    const proposed = ok(proposeDiplomacy({ state, author: 'blue', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }));
-    const accepted = ok(acceptDiplomacyProposal({ state, actor: 'red', proposalId: proposed.proposal.id, authorTreasury: richTreasury, rules }));
+    const proposed = ok(proposeDiplomacy({ state, author: 'player-01', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }));
+    const accepted = ok(acceptDiplomacyProposal({ state, actor: 'player-02', proposalId: proposed.proposal.id, authorTreasury: richTreasury, rules }));
     return { state, treatyId: accepted.treaty!.id };
   }
 
   it('coop bonus starts the round after acceptance and spends per-side turns', () => {
     const { state, treatyId } = coopTreatyState();
     expect(state.war).toBe(false);
-    expect(grantCoopBonus(state, 'blue', rules)).toEqual({ bonus: 0 });
+    expect(grantCoopBonus(state, 'player-01', rules)).toEqual({ bonus: 0 });
     advanceDiplomacyRound(state);
-    expect(grantCoopBonus(state, 'blue', rules)).toEqual({ bonus: 25 });
-    expect(grantCoopBonus(state, 'red', rules)).toEqual({ bonus: 25 });
+    expect(grantCoopBonus(state, 'player-01', rules)).toEqual({ bonus: 25 });
+    expect(grantCoopBonus(state, 'player-02', rules)).toEqual({ bonus: 25 });
     const treaty = state.treaties.find(item => item.id === treatyId)!;
-    expect(treaty.coopTurnsLeft).toEqual({ blue: 3, red: 3 });
-    expect(treaty.coopBonusUsed).toEqual({ blue: 25, red: 25 });
+    expect(treaty.coopTurnsLeft).toEqual({ 'player-01': 3, 'player-02': 3 });
+    expect(treaty.coopBonusUsed).toEqual({ 'player-01': 25, 'player-02': 25 });
     expect(treaty.active).toBe(true);
   });
 
@@ -277,18 +306,18 @@ describe('campaignDiplomacy cooperation and culture', () => {
     const { state, treatyId } = coopTreatyState();
     const treaty = state.treaties.find(item => item.id === treatyId)!;
     advanceDiplomacyRound(state);
-    treaty.coopBonusUsed = { blue: 90, red: 0 };
-    treaty.coopTurnsLeft = { blue: 2, red: 4 };
-    expect(grantCoopBonus(state, 'blue', rules)).toEqual({ bonus: 10 });
-    expect(treaty.coopBonusUsed.blue).toBe(100);
-    expect(grantCoopBonus(state, 'blue', rules)).toEqual({ bonus: 0 });
-    expect(treaty.coopTurnsLeft.blue).toBe(0);
-    treaty.coopTurnsLeft = { blue: 0, red: 1 };
-    expect(grantCoopBonus(state, 'red', rules)).toEqual({ bonus: 25 });
-    expect(treaty.coopTurnsLeft).toEqual({ blue: 0, red: 0 });
+    treaty.coopBonusUsed = { 'player-01': 90, 'player-02': 0 };
+    treaty.coopTurnsLeft = { 'player-01': 2, 'player-02': 4 };
+    expect(grantCoopBonus(state, 'player-01', rules)).toEqual({ bonus: 10 });
+    expect(treaty.coopBonusUsed['player-01']).toBe(100);
+    expect(grantCoopBonus(state, 'player-01', rules)).toEqual({ bonus: 0 });
+    expect(treaty.coopTurnsLeft['player-01']).toBe(0);
+    treaty.coopTurnsLeft = { 'player-01': 0, 'player-02': 1 };
+    expect(grantCoopBonus(state, 'player-02', rules)).toEqual({ bonus: 25 });
+    expect(treaty.coopTurnsLeft).toEqual({ 'player-01': 0, 'player-02': 0 });
     expect(treaty.active).toBe(false);
     expect(state.journal.some(entry => entry.kind === 'coop-ended')).toBe(true);
-    expect(grantCoopBonus(state, 'red', rules)).toEqual({ bonus: 0 });
+    expect(grantCoopBonus(state, 'player-02', rules)).toEqual({ bonus: 0 });
   });
 
   it('culture transfer is limited by headroom and culture points', () => {
@@ -301,13 +330,13 @@ describe('campaignDiplomacy cooperation and culture', () => {
 
   it('coop bonus is denied in war even with an active treaty', () => {
     const state = contactedState();
-    const proposed = ok(proposeDiplomacy({ state, author: 'blue', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }));
-    ok(acceptDiplomacyProposal({ state, actor: 'red', proposalId: proposed.proposal.id, authorTreasury: richTreasury, rules }));
+    const proposed = ok(proposeDiplomacy({ state, author: 'player-01', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }));
+    ok(acceptDiplomacyProposal({ state, actor: 'player-02', proposalId: proposed.proposal.id, authorTreasury: richTreasury, rules }));
     advanceDiplomacyRound(state);
-    ok(declareDiplomacyWar(state, 'red', rules));
+    ok(declareDiplomacyWar(state, 'player-02', rules));
     expect(state.war).toBe(true);
-    expect(grantCoopBonus(state, 'blue', rules)).toEqual({ bonus: 0 });
-    expect(grantCoopBonus(state, 'red', rules)).toEqual({ bonus: 0 });
+    expect(grantCoopBonus(state, 'player-01', rules)).toEqual({ bonus: 0 });
+    expect(grantCoopBonus(state, 'player-02', rules)).toEqual({ bonus: 0 });
   });
 });
 
@@ -337,25 +366,25 @@ describe('campaignDiplomacy scoring and own view', () => {
 
   it('own view exposes counters, treaties and pending proposals per side', () => {
     const state = contactedState();
-    const proposed = ok(proposeDiplomacy({ state, author: 'blue', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }));
-    const blueView = getDiplomacyOwnView(state, 'blue', rules);
+    const proposed = ok(proposeDiplomacy({ state, author: 'player-01', kind: 'coop', payload: null, authorTreasury: richTreasury, rules }));
+    const blueView = getDiplomacyOwnView(state, 'player-01', rules, { 'player-01': 0, 'player-02': 0 });
     expect(blueView).toMatchObject({ round: 0, war: false, trust: 0, ownReputation: 100, otherReputation: 100, contacted: true });
     expect(blueView.ownPending?.id).toBe(proposed.proposal.id);
     expect(blueView.incomingPending).toBeNull();
     expect(blueView.rules).toBe(rules);
-    const redView = getDiplomacyOwnView(state, 'red', rules);
+    const redView = getDiplomacyOwnView(state, 'player-02', rules, { 'player-01': 0, 'player-02': 0 });
     expect(redView.incomingPending?.id).toBe(proposed.proposal.id);
     expect(redView.recentIncoming).toHaveLength(1);
-    ok(declineDiplomacyProposal(state, 'red', proposed.proposal.id));
-    const declinedView = getDiplomacyOwnView(state, 'red', rules);
+    ok(declineDiplomacyProposal(state, 'player-02', proposed.proposal.id));
+    const declinedView = getDiplomacyOwnView(state, 'player-02', rules, { 'player-01': 0, 'player-02': 0 });
     expect(declinedView.incomingPending).toBeNull();
   });
 
   it('own view reports active treaties and veto state', () => {
     const state = contactedState(true);
-    const proposed = ok(proposeDiplomacy({ state, author: 'blue', kind: 'armistice', payload: null, authorTreasury: richTreasury, rules }));
-    ok(acceptDiplomacyProposal({ state, actor: 'red', proposalId: proposed.proposal.id, authorTreasury: richTreasury, rules }));
-    const view = getDiplomacyOwnView(state, 'red', rules);
+    const proposed = ok(proposeDiplomacy({ state, author: 'player-01', kind: 'armistice', payload: null, authorTreasury: richTreasury, rules }));
+    ok(acceptDiplomacyProposal({ state, actor: 'player-02', proposalId: proposed.proposal.id, authorTreasury: richTreasury, rules }));
+    const view = getDiplomacyOwnView(state, 'player-02', rules, { 'player-01': 0, 'player-02': 0 });
     expect(view.armisticeExpiryRound).toBe(rules.armisticeRounds);
     expect(view.treaties).toHaveLength(1);
     expect(view.otherVetoActive).toBe(true);
@@ -364,6 +393,15 @@ describe('campaignDiplomacy scoring and own view', () => {
 });
 
 describe('conquest integration', () => {
+  const relation = (state: Conquest) => getDiplomacyPair(state.diplomacy, 'player-01', 'player-02');
+
+  function threeParticipants(): Conquest {
+    const generated = generateGalaxy({ worldCount: 12, participantCount: 3, seed: 41,
+      generatorVersion: 'galaxy-generator-v4', profileId: 'balanced-start-v4' });
+    if (!generated.ok) throw new Error(generated.message);
+    return createConquest(undefined, undefined, 41, generated.map);
+  }
+
   function endTurn(state: Conquest): Conquest {
     const faction = activeOf(state);
     const result = executeConquestCommand(state, { kind: 'endTurn', factionId: faction, expectedTurn: state.session.schedule.turn });
@@ -384,75 +422,239 @@ describe('conquest integration', () => {
   it('first contact is recorded via visual reveal on endTurn', () => {
     const state = createConquest();
     state.session.ships[1].systemId = state.session.ships[0].systemId;
-    expect(state.diplomacy.contact.blue).toBeNull();
+    expect(relation(state).contact['player-01']).toBeNull();
     const after = endTurn(state);
-    expect(after.diplomacy.contact.blue).not.toBeNull();
-    expect(after.diplomacy.contact.red).not.toBeNull();
-    expect(after.diplomacy.journal.filter(entry => entry.kind === 'contact')).toHaveLength(2);
+    expect(relation(after).contact['player-01']).not.toBeNull();
+    expect(relation(after).contact['player-02']).not.toBeNull();
+    expect(relation(after).journal.filter(entry => entry.kind === 'contact')).toHaveLength(2);
   });
 
   it('coop treaty grants the research bonus after the accepted round via endTurn', () => {
     const state0 = createConquest();
-    recordDiplomacyContact(state0.diplomacy, 'blue');
-    recordDiplomacyContact(state0.diplomacy, 'red');
+    recordDiplomacyContact(relation(state0), 'player-01');
+    recordDiplomacyContact(relation(state0), 'player-02');
     let state = endTurn(state0);
     state = endTurn(state);
-    state = runCommand(state, { kind: 'proposeDiplomacy', offerKind: 'coop', payload: null });
-    const proposalId = state.diplomacy.proposals[state.diplomacy.proposals.length - 1].id;
+    state = runCommand(state, { kind: 'proposeDiplomacy', recipient: activeOf(state) === 'player-01' ? 'player-02' : 'player-01', offerKind: 'coop', payload: null });
+    const proposalId = relation(state).proposals[relation(state).proposals.length - 1].id;
     state = endTurn(state);
-    state = runCommand(state, { kind: 'acceptDiplomacy', proposalId });
-    expect(state.diplomacy.war).toBe(false);
-    expect(state.diplomacy.treaties).toHaveLength(1);
-    expect(state.diplomacy.treaties[0].coopBonusUsed).toEqual({ blue: 0, red: 0 });
+    state = runCommand(state, { kind: 'acceptDiplomacy', counterpart: activeOf(state) === 'player-01' ? 'player-02' : 'player-01', proposalId });
+    expect(relation(state).war).toBe(false);
+    expect(relation(state).treaties).toHaveLength(1);
+    expect(relation(state).treaties[0].coopBonusUsed).toEqual({ 'player-01': 0, 'player-02': 0 });
     state = endTurn(state);
-    expect(state.diplomacy.treaties[0].coopBonusUsed).toEqual({ blue: 0, red: 0 });
+    expect(relation(state).treaties[0].coopBonusUsed).toEqual({ 'player-01': 0, 'player-02': 0 });
     state = endTurn(state);
-    expect(state.diplomacy.treaties[0].coopBonusUsed).toEqual({ blue: rules.coop.bonusPerOwnTurn, red: 0 });
-    expect(state.diplomacy.treaties[0].coopTurnsLeft).toEqual({ blue: rules.coop.ownTurnsLimit - 1, red: rules.coop.ownTurnsLimit });
+    expect(relation(state).treaties[0].coopBonusUsed).toEqual({ 'player-01': rules.coop.bonusPerOwnTurn, 'player-02': 0 });
+    expect(relation(state).treaties[0].coopTurnsLeft).toEqual({ 'player-01': rules.coop.ownTurnsLimit - 1, 'player-02': rules.coop.ownTurnsLimit });
     state = endTurn(state);
-    expect(state.diplomacy.treaties[0].coopBonusUsed).toEqual({ blue: rules.coop.bonusPerOwnTurn, red: rules.coop.bonusPerOwnTurn });
-    expect(state.diplomacy.treaties[0].coopTurnsLeft).toEqual({ blue: rules.coop.ownTurnsLimit - 1, red: rules.coop.ownTurnsLimit - 1 });
+    expect(relation(state).treaties[0].coopBonusUsed).toEqual({ 'player-01': rules.coop.bonusPerOwnTurn, 'player-02': rules.coop.bonusPerOwnTurn });
+    expect(relation(state).treaties[0].coopTurnsLeft).toEqual({ 'player-01': rules.coop.ownTurnsLimit - 1, 'player-02': rules.coop.ownTurnsLimit - 1 });
   });
 
   it('active armistice blocks battles and its expiry resumes the war', () => {
     const state0 = createConquest();
     state0.session.ships[1].systemId = state0.session.ships[0].systemId;
-    recordDiplomacyContact(state0.diplomacy, 'blue');
-    recordDiplomacyContact(state0.diplomacy, 'red');
+    recordDiplomacyContact(relation(state0), 'player-01');
+    recordDiplomacyContact(relation(state0), 'player-02');
     let state = endTurn(state0);
     state = endTurn(state);
-    state = runCommand(state, { kind: 'declareWar' });
-    expect(state.diplomacy.war).toBe(true);
+    state = runCommand(state, { kind: 'declareWar', counterpart: activeOf(state) === 'player-01' ? 'player-02' : 'player-01' });
+    expect(relation(state).war).toBe(true);
     state = endTurn(state);
     const battlesInWar = state.battles.length;
     expect(battlesInWar).toBeGreaterThan(0);
-    state = runCommand(state, { kind: 'proposeDiplomacy', offerKind: 'armistice', payload: null });
-    const proposalId = state.diplomacy.proposals[state.diplomacy.proposals.length - 1].id;
+    state = runCommand(state, { kind: 'proposeDiplomacy', recipient: activeOf(state) === 'player-01' ? 'player-02' : 'player-01', offerKind: 'armistice', payload: null });
+    const proposalId = relation(state).proposals[relation(state).proposals.length - 1].id;
     state = endTurn(state);
-    state = runCommand(state, { kind: 'acceptDiplomacy', proposalId });
-    expect(state.diplomacy.war).toBe(false);
-    expect(hasActiveArmistice(state.diplomacy)).toBe(true);
+    state = runCommand(state, { kind: 'acceptDiplomacy', counterpart: activeOf(state) === 'player-01' ? 'player-02' : 'player-01', proposalId });
+    expect(relation(state).war).toBe(false);
+    expect(hasActiveArmistice(relation(state))).toBe(true);
     const battlesBefore = state.battles.length;
     for (let turn = 0; turn < 8; turn += 1) state = endTurn(state);
     expect(state.battles.length).toBe(battlesBefore);
-    expect(state.diplomacy.war).toBe(true);
+    expect(relation(state).war).toBe(true);
     state = endTurn(state);
     expect(state.battles.length).toBeGreaterThan(battlesBefore);
   });
 
   it('diplomacy state survives the save round-trip deterministically', () => {
     const state0 = createConquest();
-    recordDiplomacyContact(state0.diplomacy, 'blue');
-    recordDiplomacyContact(state0.diplomacy, 'red');
+    recordDiplomacyContact(relation(state0), 'player-01');
+    recordDiplomacyContact(relation(state0), 'player-02');
     let state = endTurn(state0);
-    state = runCommand(state, { kind: 'declareWar' });
-    state = runCommand(state, { kind: 'proposeDiplomacy', offerKind: 'armistice', payload: null });
-    const proposalId = state.diplomacy.proposals[state.diplomacy.proposals.length - 1].id;
+    state = runCommand(state, { kind: 'declareWar', counterpart: activeOf(state) === 'player-01' ? 'player-02' : 'player-01' });
+    state = runCommand(state, { kind: 'proposeDiplomacy', recipient: activeOf(state) === 'player-01' ? 'player-02' : 'player-01', offerKind: 'armistice', payload: null });
+    const proposalId = relation(state).proposals[relation(state).proposals.length - 1].id;
     state = endTurn(state);
-    state = runCommand(state, { kind: 'acceptDiplomacy', proposalId });
+    state = runCommand(state, { kind: 'acceptDiplomacy', counterpart: activeOf(state) === 'player-01' ? 'player-02' : 'player-01', proposalId });
     const before = encodeConquestSave(state);
     const restored = decodeConquestSave(before);
-    expect(restored.diplomacy).toEqual(state.diplomacy);
+    expect(relation(restored)).toEqual(relation(state));
     expect(encodeConquestSave(decodeConquestSave(before))).toBe(before);
+  });
+
+  it('shows an uncontacted war without disclosing the other side’s diplomacy counters', () => {
+    let state = threeParticipants();
+    state = runCommand(state, { kind: 'declareWar', counterpart: 'player-03' });
+    const view = getConquestView(state, 'player-01');
+    expect(view.uncontactedWars).toEqual(['player-03']);
+    expect(view.diplomacy).toEqual([]);
+    expect(getConquestView(state, 'player-03').uncontactedWars).toEqual(['player-01']);
+    expect(getConquestView(state, 'player-02').uncontactedWars).toEqual([]);
+  });
+
+  it('rejects duplicate participants in a pair without throwing from safeParse', () => {
+    const state = threeParticipants();
+    getDiplomacyPair(state.diplomacy, 'player-01', 'player-02').participants = ['player-01', 'player-01'];
+    expect(conquestSchema.safeParse(state).success).toBe(false);
+    expect(executeConquestCommand(state, { kind: 'endTurn', factionId: 'player-01', expectedTurn: 1 }))
+      .toMatchObject({ ok: false, code: 'INVALID_STATE' });
+  });
+
+  it('keeps simultaneous pair-local proposals, exchange and war independent across a three-player round', () => {
+    let state = threeParticipants();
+    const firstSecond = getDiplomacyPair(state.diplomacy, 'player-01', 'player-02');
+    const firstThird = getDiplomacyPair(state.diplomacy, 'player-01', 'player-03');
+    recordDiplomacyContact(firstSecond, 'player-01');
+    recordDiplomacyContact(firstThird, 'player-01');
+    expect(getConquestView(state, 'player-02').diplomacy).toEqual([]);
+    state = runCommand(state, { kind: 'proposeDiplomacy', recipient: 'player-02', offerKind: 'exchange',
+      payload: { credits: 10, minerals: 5 } });
+    state = runCommand(state, { kind: 'proposeDiplomacy', recipient: 'player-03', offerKind: 'coop', payload: null });
+    expect(getDiplomacyPair(state.diplomacy, 'player-01', 'player-02').proposals[0].id).toBe(1);
+    expect(getDiplomacyPair(state.diplomacy, 'player-01', 'player-03').proposals[0].id).toBe(1);
+    expect(getConquestView(state, 'player-02').diplomacy.map(pair => pair.counterpart)).toEqual(['player-01']);
+    state = endTurn(state);
+    const before = structuredClone(state);
+    const command = { kind: 'acceptDiplomacy', factionId: 'player-02', expectedTurn: 2,
+      counterpart: 'player-01', proposalId: 1 } as const;
+    state = runCommand(state, { kind: 'acceptDiplomacy', counterpart: 'player-01', proposalId: 1 });
+    expect(state.session.treasuries['player-01'].credits).toBe(before.session.treasuries['player-01'].credits - 10);
+    expect(state.session.treasuries['player-02'].minerals).toBe(before.session.treasuries['player-02'].minerals + 5);
+    expect(executeConquestCommand(state, command).ok).toBe(false);
+    expect(getDiplomacyPair(state.diplomacy, 'player-01', 'player-03').proposals[0].status).toBe('pending');
+    state = endTurn(state);
+    expect(state.diplomacy.round).toBe(0);
+    state = runCommand(state, { kind: 'acceptDiplomacy', counterpart: 'player-01', proposalId: 1 });
+    state = endTurn(state);
+    expect(state.diplomacy.round).toBe(1);
+    state = runCommand(state, { kind: 'declareWar', counterpart: 'player-02' });
+    expect(getDiplomacyPair(state.diplomacy, 'player-01', 'player-02').war).toBe(true);
+    expect(getDiplomacyPair(state.diplomacy, 'player-01', 'player-03').treaties[0].active).toBe(true);
+    expect(decodeConquestSave(encodeConquestSave(state))).toEqual(state);
+  });
+
+  it('adds bonuses per treaty and expires pending proposals only at the end of the full round', () => {
+    let state = threeParticipants();
+    for (const other of ['player-02', 'player-03'] as const) {
+      recordDiplomacyContact(getDiplomacyPair(state.diplomacy, 'player-01', other), 'player-01');
+      state = runCommand(state, { kind: 'proposeDiplomacy', recipient: other, offerKind: 'coop', payload: null });
+    }
+    state = endTurn(state);
+    state = runCommand(state, { kind: 'acceptDiplomacy', counterpart: 'player-01', proposalId: 1 });
+    state = endTurn(state);
+    state = runCommand(state, { kind: 'acceptDiplomacy', counterpart: 'player-01', proposalId: 1 });
+    state = endTurn(state);
+    const withoutBonuses = structuredClone(state);
+    for (const pair of Object.values(withoutBonuses.diplomacy.pairs)) {
+      for (const treaty of pair.treaties) treaty.active = false;
+    }
+    const control = endTurn(withoutBonuses);
+    state = endTurn(state);
+    expect(state.colonyOutput.reserves['player-01'].research - control.colonyOutput.reserves['player-01'].research).toBe(50);
+    for (const other of ['player-02', 'player-03'] as const) {
+      expect(getDiplomacyPair(state.diplomacy, 'player-01', other).treaties[0].coopBonusUsed?.['player-01']).toBe(25);
+    }
+    state = endTurn(state);
+    recordDiplomacyContact(getDiplomacyPair(state.diplomacy, 'player-02', 'player-03'), 'player-03');
+    state = runCommand(state, { kind: 'proposeDiplomacy', recipient: 'player-02', offerKind: 'coop', payload: null });
+    const deadline = getDiplomacyPair(state.diplomacy, 'player-02', 'player-03').proposals[0].deadlineRound;
+    while (state.diplomacy.round < deadline - 1) state = endTurn(state);
+    while (activeOf(state) !== 'player-03') state = endTurn(state);
+    expect(getDiplomacyPair(state.diplomacy, 'player-02', 'player-03').proposals[0].status).toBe('pending');
+    state = endTurn(state);
+    expect(state.diplomacy.round).toBe(deadline);
+    expect(getDiplomacyPair(state.diplomacy, 'player-02', 'player-03').proposals[0].status).toBe('expired');
+  });
+
+  it('rejects recipient treasury overflow without changing either pair or treasury', () => {
+    let state = threeParticipants();
+    recordDiplomacyContact(getDiplomacyPair(state.diplomacy, 'player-01', 'player-02'), 'player-01');
+    state = runCommand(state, { kind: 'proposeDiplomacy', recipient: 'player-02', offerKind: 'exchange',
+      payload: { credits: 10, minerals: 5 } });
+    state = endTurn(state);
+    state.session.treasuries['player-02'].credits = 1_000_000_000;
+    const before = structuredClone(state);
+    const result = executeConquestCommand(state, { kind: 'acceptDiplomacy', factionId: 'player-02',
+      expectedTurn: state.session.schedule.turn, counterpart: 'player-01', proposalId: 1 });
+    expect(result).toMatchObject({ ok: false, code: 'DIPLOMACY_TREASURY_LIMIT' });
+    expect(state).toEqual(before);
+  });
+
+  it('expires a proposal when the eliminated final participant is skipped', () => {
+    let state = threeParticipants();
+    recordDiplomacyContact(getDiplomacyPair(state.diplomacy, 'player-01', 'player-03'), 'player-01');
+    state = runCommand(state, { kind: 'proposeDiplomacy', recipient: 'player-03', offerKind: 'coop', payload: null });
+    state.session.ships = state.session.ships.filter(ship => ship.factionId !== 'player-03');
+    state.operations = Object.fromEntries(state.session.ships.map(ship => [String(ship.id), state.operations[String(ship.id)]]));
+    for (const system of state.session.galaxy.systems.filter(item => item.ownerId === 'player-03')) {
+      system.ownerId = null;
+      state.colonyOutput.assignments[system.id] = { industry: 0, research: 0, culture: 0 };
+    }
+    state = conquestSchema.parse(state);
+    for (let round = 0; round < 4; round++) {
+      state = endTurn(state);
+      expect(state.diplomacy.round).toBe(round);
+      state = endTurn(state);
+      expect(state.diplomacy.round).toBe(round + 1);
+    }
+    expect(getDiplomacyPair(state.diplomacy, 'player-01', 'player-03').proposals[0].status).toBe('expired');
+  });
+
+  it('lets the first scheduled armed claimant capture alongside an armistice partner', () => {
+    let state = threeParticipants();
+    const world = state.session.galaxy.map!.participants[2].homeWorldId;
+    const design = createDesign('fighter', true);
+    state.session.ships = [
+      { id: 1, factionId: 'player-01', systemId: world, fuel: 3000, design },
+      { id: 2, factionId: 'player-02', systemId: world, fuel: 3000, design },
+    ];
+    state.operations = { '1': createOperationalState(design), '2': createOperationalState(design) };
+    const pair = getDiplomacyPair(state.diplomacy, 'player-01', 'player-02');
+    recordDiplomacyContact(pair, 'player-01');
+    ok(declareDiplomacyWar(pair, 'player-01', rules));
+    const proposal = ok(proposeDiplomacy({ state: pair, author: 'player-01', kind: 'armistice',
+      payload: null, authorTreasury: richTreasury, rules }));
+    ok(acceptDiplomacyProposal({ state: pair, actor: 'player-02', proposalId: proposal.proposal.id,
+      authorTreasury: richTreasury, rules }));
+    state = endTurn(state);
+    expect(state.session.galaxy.systems.find(system => system.id === world)?.ownerId).toBe('player-01');
+    expect(state.battles).toHaveLength(0);
+    expect(getDiplomacyPair(state.diplomacy, 'player-01', 'player-03').war).toBe(true);
+    expect(hasActiveArmistice(getDiplomacyPair(state.diplomacy, 'player-01', 'player-02'))).toBe(true);
+  });
+
+  it('runs only unprotected pairs through real timeout battles and leaves the colony unchanged', () => {
+    let state = threeParticipants();
+    const world = state.session.galaxy.map!.participants[2].homeWorldId;
+    const design = createDesign('fighter', true);
+    design.slots.find(slot => slot.id === 'beam_1')!.component = null;
+    state.session.ships = (['player-01', 'player-02', 'player-03'] as const).map((factionId, index) =>
+      ({ id: index + 1, factionId, systemId: world, fuel: 3000, design }));
+    state.operations = Object.fromEntries(state.session.ships.map(ship => [String(ship.id), createOperationalState(design)]));
+    const pair = getDiplomacyPair(state.diplomacy, 'player-01', 'player-02');
+    recordDiplomacyContact(pair, 'player-01');
+    ok(declareDiplomacyWar(pair, 'player-01', rules));
+    const proposal = ok(proposeDiplomacy({ state: pair, author: 'player-01', kind: 'armistice',
+      payload: null, authorTreasury: richTreasury, rules }));
+    ok(acceptDiplomacyProposal({ state: pair, actor: 'player-02', proposalId: proposal.proposal.id,
+      authorTreasury: richTreasury, rules }));
+    state = endTurn(state);
+    expect(state.battles.map(battle => battle.participants.map(ship => ship.factionId))).toEqual([
+      ['player-01', 'player-03'], ['player-02', 'player-03']
+    ]);
+    expect(state.battles.every(battle => battle.timedOut && battle.winner === null)).toBe(true);
+    expect(state.session.galaxy.systems.find(system => system.id === world)?.ownerId).toBe('player-03');
   });
 });

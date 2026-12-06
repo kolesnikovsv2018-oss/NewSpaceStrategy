@@ -97,7 +97,8 @@ function resolvePair(ships: CampaignShip[], operations: Record<string, Operation
 }
 
 export function resolveConquestBattle(input: CampaignShip[], operations: Record<string, OperationalState>, seed: number,
-  policy: 'campaign-v1' | 'campaign-v2' = 'campaign-v1'): ConquestBattleResult {
+  policy: 'campaign-v1' | 'campaign-v2' = 'campaign-v1',
+  canEngage: (first: ParticipantId, second: ParticipantId) => boolean = () => true): ConquestBattleResult {
   if (policy !== 'campaign-v1' && policy !== 'campaign-v2') throw new Error('Неподдерживаемая боевая policy');
   const ships = conquestShipsSchema.parse(input).sort((left, right) => left.id - right.id);
   if (!ships.length || ships.some(ship => ship.transit || ship.systemId !== ships[0].systemId)) {
@@ -117,6 +118,7 @@ export function resolveConquestBattle(input: CampaignShip[], operations: Record<
         ship.factionId === factions[first] || ship.factionId === factions[second]);
       if (!pairShips.some(ship => ship.factionId === factions[first]) ||
         !pairShips.some(ship => ship.factionId === factions[second])) continue;
+      if (!canEngage(factions[first], factions[second])) continue;
 
       const pairSeed = Math.floor(createSeededRandomStream(seed,
         `encounter-pair:${factions[first]}:${factions[second]}`)() * 0xffffffff) + 1;
