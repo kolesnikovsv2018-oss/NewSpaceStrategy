@@ -34,13 +34,13 @@ describe('Opt-in baseline trace', () => {
       windows.push(structuredClone(window));
       if (json) checkpoint = json;
       window.position.worlds[0].ownerId = null;
-      window.position.factions[0].treasury.credits = 0;
-      window.position.factions[0].research.completed.push('trace-only');
+      window.position.participants[0].treasury.credits = 0;
+      window.position.participants[0].research.completed.push('trace-only');
       const ship = window.position.ships[0];
       if (ship) ship.operational.hull = 1;
       window.commands[0].command.factionId = 'player-02';
     } });
-    expect(BASELINE_TRACE_VERSION).toBe(1);
+    expect(BASELINE_TRACE_VERSION).toBe(2);
     expect(traced).toEqual(plain);
     expect(windows).toHaveLength(8);
     expect(windows.some(window => window.position.ships.length > 0)).toBe(true);
@@ -131,7 +131,8 @@ describe('Opt-in baseline trace', () => {
     expect(windows[0].position.ships).toHaveLength(200);
     expect(windows[0].position.ships.every(ship => ship.operational.ammunition.every(weapon => weapon.amount === 0))).toBe(true);
     expect(JSON.stringify(windows)).not.toContain('"frames"');
-    expect(windows.at(-1)?.position.factions.map(side => side.budget)).toEqual(
-      (['player-01', 'player-02'] as const).map(side => conquest.getConquestView(run.finalState, side).economyForecast));
+    expect(windows.at(-1)?.position.participants.map(participant =>
+      participant.budget)).toEqual(run.participantOrder.map(participantId =>
+      conquest.getConquestView(run.finalState, participantId).economyForecast));
   });
 });

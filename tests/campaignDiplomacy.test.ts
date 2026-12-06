@@ -452,6 +452,39 @@ describe('conquest integration', () => {
     expect(relation(state).treaties[0].coopTurnsLeft).toEqual({ 'player-01': rules.coop.ownTurnsLimit - 1, 'player-02': rules.coop.ownTurnsLimit - 1 });
   });
 
+  it('consumes the own-turn treaty allowance without producing science when a participant has no colonies', () => {
+    let state = threeParticipants();
+    const pair = getDiplomacyPair(state.diplomacy, 'player-01', 'player-02');
+    recordDiplomacyContact(pair, 'player-01');
+    recordDiplomacyContact(pair, 'player-02');
+    state = runCommand(state, { kind: 'proposeDiplomacy', recipient: 'player-02', offerKind: 'coop', payload: null });
+    const proposalId = getDiplomacyPair(state.diplomacy, 'player-01', 'player-02').proposals[0].id;
+    state = endTurn(state);
+    state = runCommand(state, { kind: 'acceptDiplomacy', counterpart: 'player-01', proposalId });
+    state = endTurn(endTurn(state));
+
+    for (const world of state.session.galaxy.systems) if (world.ownerId === 'player-01') {
+      world.ownerId = null;
+      world.exploredBy = world.exploredBy.filter(participantId => participantId !== 'player-01');
+      state.colonyOutput.assignments[world.id] = { industry: 0, research: 0, culture: 0 };
+    }
+    expect(state.session.ships.some(ship => ship.factionId === 'player-01')).toBe(true);
+    conquestSchema.parse(state);
+    const researchBefore = structuredClone(state.research['player-01']);
+    const reserveBefore = state.colonyOutput.reserves['player-01'].research;
+
+    const result = executeConquestCommand(state, {
+      kind: 'endTurn', factionId: 'player-01', expectedTurn: state.session.schedule.turn
+    });
+    if (!result.ok) throw new Error(result.message);
+
+    const treaty = getDiplomacyPair(result.state.diplomacy, 'player-01', 'player-02').treaties[0];
+    expect(treaty.coopBonusUsed?.['player-01']).toBe(rules.coop.bonusPerOwnTurn);
+    expect(treaty.coopTurnsLeft?.['player-01']).toBe(rules.coop.ownTurnsLimit - 1);
+    expect(result.state.research['player-01']).toEqual(researchBefore);
+    expect(result.state.colonyOutput.reserves['player-01'].research).toBe(reserveBefore);
+  });
+
   it('active armistice blocks battles and its expiry resumes the war', () => {
     const state0 = createConquest();
     state0.session.ships[1].systemId = state0.session.ships[0].systemId;

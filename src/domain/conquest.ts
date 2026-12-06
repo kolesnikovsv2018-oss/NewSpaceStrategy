@@ -501,8 +501,9 @@ export type ConquestView = ReturnType<typeof getConquestView>;
 
 function forecastResearch(state: Conquest, faction: ParticipantId, output: ConquestColonyOutputForecast, coopBonus = 0) {
   const science = output.reserves.research;
+  const hasColonies = output.production.length > 0;
   const result = calculateResearchTurn(state.research[faction], state.researchTree, science.current,
-    science.produced + coopBonus, science.cap, output.production.length > 0);
+    science.produced + (hasColonies ? coopBonus : 0), science.cap, hasColonies);
   if (state.session.schedule.turn === MAX_TURN) result.timing = { status: 'unavailable', reason: 'turn-limit' };
   else if (getConquestOutcome(state).status === 'completed') result.timing = { status: 'unavailable', reason: 'campaign-completed' };
   Object.assign(science, { accepted: result.receipt.accepted, spent: result.receipt.spent,

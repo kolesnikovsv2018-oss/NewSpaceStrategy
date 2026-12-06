@@ -10,6 +10,23 @@ idle25739→0, основания101→321,37/3/4 по увеличению/ра
 в [приёмке](../reports/2026-10-26/d16-ai-development/acceptance.json)
 и [реестре44](../reports/2026-10-26/d16-ai-development/registry.json).
 
+## Н17.7: многосторонняя диагностика
+
+Форматы baseline14 и trace2 считают участников из расписания/metadata.
+`ownEnds` — только успешно исполненные собственные `endTurn`; продвижение
+слотов расписания хранится отдельно, включая пропуски выбывших участников.
+P=2 сохраняет матрицу и прежний cutoff 200 слотов. P=3 и P=8 используют
+direct/mirror на40 мирах с seed-парой41/101 и пределами300/800 слотов
+(100 ownEnds на участника). Метрики keyed по participant ID; проекты,
+отношения и лимиты кораблей остаются индивидуальными/общими согласно
+домашним контрактам, без искусственного множителя `×2`.
+
+Запуск: `yarn baseline:conquest --participants 3|8 --output <new-file.json>`;
+без `--participants` сохраняется полный P=2 CLI. Для сравнения development
+output schema2 хранит участников и `ownEnds`; его сжатая трасса окон также
+имеет явные format/schemaVersion2. Прогоны и их ограничения зафиксированы
+в [отчёте Н17.7](../reports/2026-12-07/03-n17-7-diagnostics-ai-control.md).
+
 **Д15: основная матрица исправлена.** Наступательные миссии, распределение
 целей и реальная сборка своих подкреплений дали18 completed75–113,
 0 timeout/0 executor-error. Repeat, early4 и непустой late60 совпали
@@ -224,10 +241,11 @@ executor с ошибочным success не может вызвать беско
 
 ## Формат и смысл метрик
 
-Выход `orion-conquest-baseline`, schemaVersion13 содержит `summary`, `verification`,
-`runs`. Каждая запись сохраняет входы, версии baseline13/save17/rules14/tree11/battlePolicy/tacticalRules,
-карту, lineup→faction, полный finalState, журнал команд, промежуточный текущий save
-и метрики. `productionPoints`, `researchPoints` и `culturePoints` — фактически произведённые
+Выход `orion-conquest-baseline`, schemaVersion14 содержит `summary`, `verification`,
+`runs`. Каждая запись сохраняет входы, версии baseline/save/rules/tree/battlePolicy/
+tacticalRules, карту, participantOrder/referenceParticipant, полный finalState,
+журнал команд, контрольный save и метрики, keyed по participant ID. `productionPoints`,
+`researchPoints` и `culturePoints` — фактически произведённые
 за наблюдавшиеся собственные ходы очки, а не остатки после расходов.
 Н08 добавил researchSpent/researchOverflow/researchReserve/researchProgress:
 научный расход, потери избытка, текущий резерв и незавершённый прогресс.
@@ -247,7 +265,7 @@ Milestones по каждой стороне: первый запуск/заве�
 
 Отдельные `status` completed/timeout/executor-error не смешиваются с tactical
 `battleTimeouts`. Завершение считается только штатной победой all-planets;
-лимит200 никогда не присуждает победу. Distribution даёт n/min/median/max только
+лимит слотов никогда не присуждает победу. Distribution даёт n/min/median/max только
 наблюдаемых событий; censored/unavailable указаны отдельно. Два зеркала одного seed
 не являются независимыми статистическими наблюдениями. Выборка3 seed-пары не
 обосновывает CI универсального AI-баланса.

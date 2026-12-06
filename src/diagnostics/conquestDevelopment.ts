@@ -7,10 +7,12 @@ export interface DevelopmentStep {
   command: ConquestCommand;
 }
 
-function sidePosition(state: Conquest, factionId: ConquestCommand['factionId']) {
+function participantPosition(state: Conquest, factionId: ConquestCommand['factionId']) {
+  const participant = state.participants.find(candidate => candidate.id === factionId)!;
   const colonies = state.session.galaxy.systems.filter(world => world.ownerId === factionId);
   const ships = state.session.ships.filter(ship => ship.factionId === factionId);
   return {
+    participantId: factionId, name: participant.name, color: participant.color,
     colonies: colonies.map(world => world.id),
     population: colonies.reduce((sum, world) => sum + state.population[world.id].population, 0),
     surveys: Object.keys(state.surveys[factionId]).length,
@@ -40,8 +42,9 @@ export function summarizeDevelopmentWindow(before: Conquest, after: Conquest, st
   for (const { command } of steps) commandKinds[command.kind] = (commandKinds[command.kind] ?? 0) + 1;
   return {
     turn: before.session.schedule.turn, factionId,
+    participantOrder: [...before.session.schedule.order],
     advanced: getBaselineWindowAdvance(before, after, 'development'),
-    before: sidePosition(before, factionId), after: sidePosition(after, factionId),
+    before: participantPosition(before, factionId), after: participantPosition(after, factionId),
     commandKinds, commandCount: steps.length, idleIndustryAssignments,
     fullBudget: steps.length === 24,
     battles: after.lastBattleId - before.lastBattleId,
@@ -57,7 +60,7 @@ export type DevelopmentWindow = ReturnType<typeof summarizeDevelopmentWindow>;
 export function replayDevelopmentCommands(input: Conquest, commands: readonly ConquestCommand[], checkpointTurn: number) {
   let state = conquestSchema.parse(input), before = state;
   const windows: DevelopmentWindow[] = [], steps: DevelopmentStep[] = [];
-  let checkpoint: Conquest | undefined = state.session.schedule.turn === checkpointTurn ? structuredClone(state) : undefined;
+  let checkpoint: Conquest | undefined = state.session.schedule.turn >= checkpointTurn ? structuredClone(state) : undefined;
   for (const command of commands) {
     if (steps.length === 24) throw new Error('Превышен бюджет24 при воспроизведении');
     const result = executeConquestAction(state, command, true);
@@ -68,7 +71,7 @@ export function replayDevelopmentCommands(input: Conquest, commands: readonly Co
       windows.push(summarizeDevelopmentWindow(before, state, steps));
       steps.length = 0;
       before = state;
-      if (state.session.schedule.turn === checkpointTurn) checkpoint = structuredClone(state);
+      if (!checkpoint && state.session.schedule.turn >= checkpointTurn) checkpoint = structuredClone(state);
     }
   }
   if (steps.length) throw new Error('Незавершённое окно воспроизведения');

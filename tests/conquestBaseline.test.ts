@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
-import { baselineMatrix, createBaselineStart, runBaseline, summarizeBaseline, verifyBaseline,
-  type BaselineInput } from '../src/diagnostics/conquestBaseline';
+import { baselineMatrix, multiFactionBaselineMatrix, createBaselineStart, runBaseline, summarizeBaseline, verifyBaseline,
+  BASELINE_OWN_ENDS_PER_PARTICIPANT, type BaselineInput } from '../src/diagnostics/conquestBaseline';
 import { executeConquestAiTurn } from '../src/domain/conquestAi';
 import * as conquest from '../src/domain/conquest';
 import { decodeConquestSave, encodeConquestSave } from '../src/utils/ConquestSaveManager';
 import { validateGalaxyMap } from '../src/domain/galaxyMap';
+import { conquestSchema } from '../src/domain/conquest';
+import { MAX_CAMPAIGN_SHIPS, MAX_CONQUEST_SHIPS } from '../src/domain/campaignShips';
+import { createOperationalState } from '../src/domain/campaignOperations';
 import { main } from '../src/cli/conquestBaseline';
 
 const input = (overrides: Partial<BaselineInput> = {}): BaselineInput => ({
@@ -23,12 +26,108 @@ describe('Conquest baseline', () => {
       item.kind === 'paid')).toHaveLength(18);
   });
 
+  it('keeps the approved own-end horizon separate from the unchanged P=2 cutoff', () => {
+    expect(BASELINE_OWN_ENDS_PER_PARTICIPANT).toBe(100);
+    expect(baselineMatrix().every(item => item.participantCount === 2 &&
+      item.maxTurns === (item.kind === 'paid' ? 200 : 8))).toBe(true);
+    expect(multiFactionBaselineMatrix().map(item => [item.participantCount, item.maxTurns])).toEqual([
+      [3, 300], [3, 300], [8, 800], [8, 800]
+    ]);
+  });
+
+  it.each([3, 8] as const)('uses metadata, independent projects and pair relations for P=%i', participantCount => {
+    const options = multiFactionBaselineMatrix().find(item => item.participantCount === participantCount)!;
+    const direct = createBaselineStart(options), mirrored = createBaselineStart({ ...options, mirrored: true });
+    const ids = direct.state.session.schedule.order;
+    expect(direct.map.participants).toHaveLength(participantCount);
+    expect(direct.state.participants.map(participant => participant.id)).toEqual(ids);
+    expect(Object.keys(direct.state.projects).sort()).toEqual([...ids].sort());
+    expect(Object.keys(direct.state.research).sort()).toEqual([...ids].sort());
+    expect(Object.keys(direct.state.diplomacy.pairs)).toHaveLength(participantCount * (participantCount - 1) / 2);
+    expect(mirrored.map.participants.map(participant => participant.homeWorldId)).toEqual(
+      [...direct.map.participants].reverse().map(participant => participant.homeWorldId));
+    expect(mirrored.referenceParticipant).toBe(ids.at(-1));
+
+    const independent = structuredClone(direct.state);
+    independent.projects[ids[0]].lastProjectId = 1;
+    expect(independent.projects[ids[1]].lastProjectId).toBe(0);
+    independent.session.treasuries[ids[0]].credits += 1;
+    expect(independent.session.treasuries[ids[1]].credits).toBe(100);
+    const pairs = Object.values(independent.diplomacy.pairs);
+    const unrelatedWarState = pairs[1].war;
+    pairs[0].war = !pairs[0].war;
+    expect(pairs[1].war).toBe(unrelatedWarState);
+  });
+
+  it.each([3, 8] as const)('runs all scheduled participants without starvation at P=%i', participantCount => {
+    const source = multiFactionBaselineMatrix().find(item => item.participantCount === participantCount)!;
+    const options = { ...source, maxTurns: 24 };
+    const run = runBaseline(options);
+    const ends = run.participantOrder.map(participantId => run.metrics[participantId].ownEnds);
+    expect(Object.keys(run.metrics).sort()).toEqual([...run.participantOrder].sort());
+    expect(Math.max(...ends) - Math.min(...ends)).toBeLessThanOrEqual(1);
+    expect(run.commands.filter(record => record.command.kind === 'endTurn')
+      .map(record => record.command.factionId)).toEqual(
+      Array.from({ length: run.participantOrder.length * Math.floor(run.turnsExecuted / participantCount) },
+        (_, index) => run.participantOrder[index % participantCount]));
+    expect(verifyBaseline(run).roundTrip).toBe('passed');
+  }, 60000);
+
+  it('keeps a participant with surviving ships active after losing every colony', () => {
+    const options = { ...multiFactionBaselineMatrix().find(item => item.participantCount === 3)!,
+      maxTurns: 3 };
+    const state = createBaselineStart(options).state;
+    const survivingShip = state.session.ships.find(ship => ship.factionId === 'player-02');
+    if (!survivingShip) throw new Error('В стартовом состоянии нет корабля участника');
+    state.session.ships = state.session.ships.filter(ship =>
+      ship.factionId !== 'player-02' || ship.id === survivingShip.id);
+    state.operations = Object.fromEntries(Object.entries(state.operations)
+      .filter(([id]) => state.session.ships.some(ship => String(ship.id) === id)));
+    for (const world of state.session.galaxy.systems) if (world.ownerId === 'player-02') {
+      world.ownerId = null;
+      world.exploredBy = world.exploredBy.filter(participantId => participantId !== 'player-02');
+      state.colonyOutput.assignments[world.id] = { industry: 0, research: 0, culture: 0 };
+    }
+    conquest.conquestSchema.parse(state);
+
+    const firstEnd = conquest.executeConquestAction(state, {
+      kind: 'endTurn', factionId: 'player-01', expectedTurn: state.session.schedule.turn
+    }, true);
+    if (!firstEnd.ok) throw new Error(firstEnd.message);
+    const run = runBaseline(options, { state: firstEnd.state, turnsExecuted: 1 });
+    expect(run.commands.find(record => record.command.kind === 'endTurn')?.command.factionId).toBe('player-02');
+    expect(run.metrics['player-02'].ownEnds).toBe(1);
+    expect(run.status).not.toBe('executor-error');
+  });
+
+  it('accepts exactly 100 ships per participant and rejects per-faction or global overflow at P=8', () => {
+    const options = { ...multiFactionBaselineMatrix().find(item => item.participantCount === 8)!,
+      kind: 'supply-boundary' as const, maxTurns: 8 };
+    const state = createBaselineStart(options).state;
+    expect(MAX_CONQUEST_SHIPS).toBe(MAX_CAMPAIGN_SHIPS * 8);
+    expect(state.session.ships).toHaveLength(MAX_CONQUEST_SHIPS);
+    for (const participantId of state.session.schedule.order) {
+      expect(state.session.ships.filter(ship => ship.factionId === participantId)).toHaveLength(MAX_CAMPAIGN_SHIPS);
+    }
+
+    const perFactionOverflow = structuredClone(state);
+    perFactionOverflow.session.ships[0].factionId = 'player-02';
+    expect(() => conquestSchema.parse(perFactionOverflow)).toThrow();
+
+    const globalOverflow = structuredClone(state);
+    const extra = { ...globalOverflow.session.ships[0], id: MAX_CONQUEST_SHIPS + 1 };
+    globalOverflow.session.ships.push(extra);
+    globalOverflow.operations[String(extra.id)] = createOperationalState(extra.design);
+    globalOverflow.session.production.lastOrderId = extra.id;
+    expect(() => conquestSchema.parse(globalOverflow)).toThrow();
+  }, 60000);
+
   it.each([6, 40, 256] as const)('repeats full state/commands/metrics and round-trips %i worlds', worldCount => {
     const options = input({ worldCount });
     const run = runBaseline(options);
     const verification = verifyBaseline(run);
     expect(verification).toEqual({ repeat: 'passed', roundTrip: run.checkpoint ? 'passed' : 'no-checkpoint-before-stop' });
-    expect(run.versions).toEqual({ baseline: 13, save: 17, rules: 14, tree: 11, tacticalRules: 'design-combat-v1', battlePolicy: 'campaign-v2' });
+    expect(run.versions).toEqual({ baseline: 14, save: 20, rules: 17, tree: 11, tacticalRules: 'design-combat-v1', battlePolicy: 'campaign-v2' });
     expect(run.map.seed).toBe(options.mapSeed);
     expect(run.finalState.seed).toBe(options.campaignSeed);
     expect(run.status).not.toBe('executor-error');
@@ -49,8 +148,8 @@ describe('Conquest baseline', () => {
     expect(start.state.session.production.lastOrderId).toBe(2);
     expect(start.state.session.treasuries['player-01']).toEqual({ credits: 100, minerals: 50 });
     const run = runBaseline(input({ mirrored }));
-    expect(run.lineups.first).toBe(mirrored ? 'player-02' : 'player-01');
-    expect(run.metrics[run.lineups.first].firstResearch.status).toBe('measured');
+    expect(run.referenceParticipant).toBe(mirrored ? 'player-02' : 'player-01');
+    expect(run.metrics[run.referenceParticipant].firstResearch.status).toBe('measured');
     expect(run.commands.every(record => record.result === 'accepted')).toBe(true);
   });
 
@@ -71,7 +170,7 @@ describe('Conquest baseline', () => {
   it.each([false, true])('uses legal paid opening schedules, including red lineup (%s)', mirrored => {
     const builder = runBaseline(input({ schedule: 'production-first', mirrored, maxTurns: 60 }));
     const researcher = runBaseline(input({ schedule: 'research-first', mirrored, maxTurns: 60 }));
-    const first = builder.lineups.first;
+    const first = builder.referenceParticipant;
     const builderCommands = builder.commands.filter(record => record.command.factionId === first);
     expect(builderCommands.find(record => record.command.kind !== 'endTurn')?.command.kind).toBe('enqueueProduction');
     const researchStarts = researcher.commands.filter(record => record.command.factionId === first &&
@@ -177,11 +276,13 @@ describe('Conquest baseline', () => {
     } finally { clock.mockRestore(); random.mockRestore(); }
   });
 
-  it('reports distributions, censored milestones, both lineups and CLI argument errors', async () => {
+  it('reports distributions and milestones by participant and validates CLI arguments', async () => {
     const summaries = summarizeBaseline([runBaseline(input({ maxTurns: 1 })), runBaseline(input({ maxTurns: 1, mirrored: true }))]);
     expect(summaries).toHaveLength(1);
-    expect(summaries[0]).toMatchObject({ n: 2, timeout: 2, completed: 0,
-      first: { firstResearch: { distribution: { status: 'measured', n: 1, min: 1, median: 1, max: 1 }, censored: 1 } } });
+    expect(summaries[0]).toMatchObject({ group: 'P=2/paid/6/current-ai', n: 2, timeout: 2, completed: 0,
+      participants: { 'player-01': { milestones: {
+        firstResearch: { distribution: { status: 'measured', n: 2, min: 1, median: 1, max: 1 }, censored: 0 }
+      } } } });
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
@@ -194,7 +295,7 @@ describe('Conquest baseline', () => {
 
   it('records legal bounded openings across all six-world seed pairs and opening schedules', () => {
     for (const options of baselineMatrix().filter(item => item.kind === 'paid' && item.worldCount === 6)) {
-      const run = runBaseline({ ...options, maxTurns: 16 }), metrics = run.metrics[run.lineups.first];
+      const run = runBaseline({ ...options, maxTurns: 16 }), metrics = run.metrics[run.referenceParticipant];
       const production = options.schedule === 'production-first';
       expect(['completed', 'timeout']).toContain(run.status);
       expect(run.turnsExecuted).toBeLessThanOrEqual(16);

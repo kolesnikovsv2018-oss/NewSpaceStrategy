@@ -1,24 +1,42 @@
 import { writeFile } from 'node:fs/promises';
-import { baselineMatrix, runBaseline, summarizeBaseline, verifyBaseline, BASELINE_VERSION, type BaselineRun } from '../diagnostics/conquestBaseline';
+import { baselineMatrix, multiFactionBaselineMatrix, runBaseline, summarizeBaseline, verifyBaseline,
+  BASELINE_VERSION, type BaselineInput, type BaselineRun } from '../diagnostics/conquestBaseline';
 
 export async function main(args: string[]): Promise<number> {
   if (args.length === 1 && args[0] === '--help') {
-    console.log('yarn baseline:conquest --output <new-file.json>\n54 оплаченные партии до 200 ходов + 4 boundary до 8; файл не перезаписывается.\nДиагностика18 paid6: --trace-timeouts --output-dir <new-directory>');
+    console.log('yarn baseline:conquest --output <new-file.json> [--participants 3|8]\n' +
+      'P=2: 54 оплаченные партии до200 слотов + 4 boundary до8; формат/горизонт P=2 сохранены.\n' +
+      'P=3/8: direct+mirror, по100 собственных ходов участнику при отсутствии завершения; файл не перезаписывается.');
     return 0;
   }
-  if (args.length !== 2 || args[0] !== '--output' || !args[1].endsWith('.json')) {
-    console.error('Требуется --output <new-file.json>');
+  let participantCount = 2;
+  let output: string;
+  if (args.length === 2 && args[0] === '--output') {
+    output = args[1];
+  } else if (args.length === 4 && args[0] === '--participants' &&
+    (args[1] === '3' || args[1] === '8') && args[2] === '--output') {
+    participantCount = Number(args[1]);
+    output = args[3];
+  } else {
+    console.error('Требуется --output <new-file.json> [--participants 3|8]');
     return 1;
   }
+  if (!output.endsWith('.json')) {
+    console.error('Выходной путь должен оканчиваться на .json');
+    return 1;
+  }
+  const matrix: BaselineInput[] = participantCount === 2
+    ? baselineMatrix() : multiFactionBaselineMatrix().filter(input => input.participantCount === participantCount);
   const runs: BaselineRun[] = [];
   const verification: { id: string; repeat: 'passed'; roundTrip: 'passed' | 'no-checkpoint-before-stop' }[] = [];
-  for (const input of baselineMatrix()) {
+  for (const input of matrix) {
     const run = runBaseline(input);
     verification.push({ id: input.id, ...verifyBaseline(run) });
     runs.push(run);
-    console.error(`${input.id}: ${run.status}, ходов ${run.turnsExecuted}, боёв ${run.battles.length}`);
+    const ownEnds = Object.entries(run.metrics).map(([id, metric]) => `${id}=${metric.ownEnds}`).join(', ');
+    console.error(`${input.id}: ${run.status}, слотов ${run.turnsExecuted}, ownEnds ${ownEnds}, боёв ${run.battles.length}`);
   }
-  await writeFile(args[1], JSON.stringify({ format: 'orion-conquest-baseline', schemaVersion: BASELINE_VERSION,
+  await writeFile(output, JSON.stringify({ format: 'orion-conquest-baseline', schemaVersion: BASELINE_VERSION,
     summary: summarizeBaseline(runs), verification, runs }, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' });
   console.log(JSON.stringify(summarizeBaseline(runs), null, 2));
   return runs.some(run => run.status === 'executor-error') ? 1 : 0;

@@ -86,7 +86,7 @@ describe('Development CLI boundary', () => {
       expect(await main(['--help'])).toBe(0);
       expect(log.mock.calls[0][0]).toContain('--development --archive');
       expect(await main([])).toBe(1);
-      for (const horizon of ['0', '200', '201', 'NaN', '1.5']) {
+      for (const horizon of ['0', '800', '801', 'NaN', '1.5']) {
         expect(await main(['--archive', 'missing.run.json.gz', '--output-dir', 'not-created',
           '--from-window', horizon])).toBe(1);
       }

@@ -3,17 +3,19 @@ import { createConquest, conquestSchema, executeConquestAction, getConquestOutco
   type Conquest, type ConquestCommand, type ConquestErrorCode } from '../domain/conquest';
 import { buildConquestDesigns, planConquestAction } from '../domain/conquestAi';
 import { generateGalaxy } from '../domain/galaxyGenerator';
-import { GALAXY_GENERATOR_VERSION, GALAXY_PROFILE_ID, validateGalaxyMap, type GalaxyMap } from '../domain/galaxyMap';
+import { GALAXY_GENERATOR_VERSION, GALAXY_PROFILE_ID, MAX_PARTICIPANTS, validateGalaxyMap, type GalaxyMap } from '../domain/galaxyMap';
 import { getGalaxyDefinition, type ParticipantId } from '../domain/campaign';
 import { getActiveParticipant } from '../domain/campaignSchedule';
 import { createOperationalState } from '../domain/campaignOperations';
 import { getColonyProductionQuote } from '../domain/campaignOutput';
-import { decodeConquestSave, encodeConquestSave } from '../utils/ConquestSaveManager';
+import { CONQUEST_RULES_VERSION, CONQUEST_SAVE_VERSION, decodeConquestSave, encodeConquestSave } from '../utils/ConquestSaveManager';
 import { calculateShipStats } from '../domain/shipDesign';
 import { getTravelCapabilities } from '../domain/campaignTravel';
+import { MAX_CAMPAIGN_SHIPS } from '../domain/campaignShips';
 
-export const BASELINE_VERSION = 13;
-export const BASELINE_TRACE_VERSION = 1;
+export const BASELINE_VERSION = 14;
+export const BASELINE_TRACE_VERSION = 2;
+export const BASELINE_OWN_ENDS_PER_PARTICIPANT = 100;
 export const BASELINE_SEEDS = [
   { mapSeed: 41, campaignSeed: 101 },
   { mapSeed: 12345, campaignSeed: 67890 },
@@ -23,19 +25,27 @@ const scheduleSchema = z.enum(['current-ai', 'research-first', 'production-first
 const inputSchema = z.object({
   id: z.string().min(1).max(100),
   worldCount: z.union([z.literal(6), z.literal(40), z.literal(256)]),
+  participantCount: z.number().int().min(2).max(MAX_PARTICIPANTS).default(2),
   mapSeed: z.number().int().min(1).max(0xffffffff),
   campaignSeed: z.number().int().min(1).max(0xffffffff),
   mirrored: z.boolean(),
   schedule: scheduleSchema,
   kind: z.enum(['paid', 'symmetric-boundary', 'supply-boundary']),
-  maxTurns: z.number().int().min(1).max(200)
-}).strict();
+  maxTurns: z.number().int().min(1).max(800)
+}).strict().superRefine((input, ctx) => {
+  if (input.worldCount < input.participantCount * 3) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['worldCount'], message: 'Недостаточно миров для участников' });
+  }
+  if (input.maxTurns > input.participantCount * BASELINE_OWN_ENDS_PER_PARTICIPANT) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['maxTurns'], message: 'Горизонт превышает лимит собственных ходов' });
+  }
+});
 export const baselineInputSchema = inputSchema;
 export type BaselineInput = z.infer<typeof inputSchema>;
 export type TurnMetric = { status: 'measured'; turn: number } |
   { status: 'timeout'; throughTurn: number } |
   { status: 'unavailable'; reason: 'not-observed-before-stop' };
-export interface SideMetrics {
+export interface ParticipantMetrics {
   firstResearch: TurnMetric;
   firstResearchCompleted: TurnMetric;
   firstColony: TurnMetric;
@@ -65,15 +75,17 @@ export interface CommandRecord {
 }
 export interface BaselineRun {
   input: BaselineInput;
-  versions: { baseline: 13; save: 17; rules: 14; battlePolicy: Conquest['battlePolicy']; tree: 11; tacticalRules: 'design-combat-v1' };
+  versions: { baseline: 14; save: typeof CONQUEST_SAVE_VERSION; rules: typeof CONQUEST_RULES_VERSION;
+    battlePolicy: Conquest['battlePolicy']; tree: number; tacticalRules: 'design-combat-v1' };
   map: GalaxyMap;
-  lineups: { first: ParticipantId; second: ParticipantId };
+  participantOrder: ParticipantId[];
+  referenceParticipant: ParticipantId;
   controllers: 'diagnostic-all-ai-command-runner';
   status: 'completed' | 'timeout' | 'executor-error';
   outcome: ReturnType<typeof getConquestOutcome>;
   turnsExecuted: number;
   commands: CommandRecord[];
-  metrics: Record<ParticipantId, SideMetrics>;
+  metrics: Record<ParticipantId, ParticipantMetrics>;
   battleTimeouts: number;
   battles: Conquest['battles'];
   population: Record<ParticipantId, { total: number; capacity: number }>;
@@ -88,9 +100,13 @@ function tracePosition(state: Conquest) {
       population: state.population[world.id] ? { ...state.population[world.id] } : null,
       workers: state.colonyOutput.assignments[world.id] ? { ...state.colonyOutput.assignments[world.id] } : null
     })),
-    factions: state.session.schedule.order.map(side => {
-      const view = getConquestView(state, side);
-      return { side, treasury: { ...view.treasury }, budget: structuredClone(view.economyForecast),
+    participants: state.session.schedule.order.map(participantId => {
+      const participant = state.participants.find(entry => entry.id === participantId)!;
+      const view = getConquestView(state, participantId);
+      return { participantId, name: participant.name, color: participant.color,
+        eliminated: !state.session.galaxy.systems.some(world => world.ownerId === participantId) &&
+          !state.session.ships.some(ship => ship.factionId === participantId),
+        treasury: { ...view.treasury }, budget: structuredClone(view.economyForecast),
         research: structuredClone(view.research), reserves: { ...view.colonyOutput.reserves },
         knowledge: { known: [...view.knownSystems], habitable: [...view.knownHabitableSystems],
           surveys: { ...view.environmentKnowledge },
@@ -107,7 +123,7 @@ function tracePosition(state: Conquest) {
     }),
     ships: state.session.ships.map(ship => {
       const stats = calculateShipStats(ship.design);
-      return { id: ship.id, side: ship.factionId, systemId: ship.systemId,
+      return { id: ship.id, participantId: ship.factionId, systemId: ship.systemId,
         transit: ship.transit ? { ...ship.transit } : null, fuel: ship.fuel,
         capabilities: getTravelCapabilities(ship.design.strategicEquipment),
         designId: ship.design.id, hullId: ship.design.hullId,
@@ -146,29 +162,44 @@ export function baselineMatrix(): BaselineInput[] {
   for (const seeds of BASELINE_SEEDS) for (const worldCount of [6, 40, 256] as const) {
     for (const schedule of scheduleSchema.options) for (const mirrored of [false, true]) {
       matrix.push({ id: `${worldCount}-${seeds.mapSeed}-${schedule}-${mirrored ? 'mirror' : 'direct'}`,
-        ...seeds, worldCount, mirrored, schedule, kind: 'paid', maxTurns: 200 });
+        ...seeds, worldCount, participantCount: 2, mirrored, schedule, kind: 'paid', maxTurns: 200 });
     }
   }
   for (const kind of ['symmetric-boundary', 'supply-boundary'] as const) for (const mirrored of [false, true]) {
     matrix.push({ id: `${kind}-${mirrored ? 'mirror' : 'direct'}`, ...BASELINE_SEEDS[0],
-      worldCount: 6, mirrored, schedule: 'current-ai', kind, maxTurns: 8 });
+      worldCount: 6, participantCount: 2, mirrored, schedule: 'current-ai', kind, maxTurns: 8 });
   }
   return matrix;
 }
 
-export function createBaselineStart(input: BaselineInput): { state: Conquest; map: GalaxyMap } {
+export function multiFactionBaselineMatrix(): BaselineInput[] {
+  return ([3, MAX_PARTICIPANTS] as const).flatMap(participantCount => [false, true].map(mirrored => ({
+    id: `p${participantCount}-40-${BASELINE_SEEDS[0].mapSeed}-${mirrored ? 'mirror' : 'direct'}`,
+    ...BASELINE_SEEDS[0], worldCount: 40 as const, participantCount, mirrored,
+    schedule: 'current-ai' as const, kind: 'paid' as const,
+    maxTurns: participantCount * BASELINE_OWN_ENDS_PER_PARTICIPANT
+  })));
+}
+
+export function createBaselineStart(input: BaselineInput): {
+  state: Conquest; map: GalaxyMap; referenceParticipant: ParticipantId
+} {
   const options = inputSchema.parse(input);
-  const generated = generateGalaxy({ worldCount: options.worldCount, participantCount: 2, seed: options.mapSeed,
+  const generated = generateGalaxy({ worldCount: options.worldCount, participantCount: options.participantCount, seed: options.mapSeed,
     generatorVersion: GALAXY_GENERATOR_VERSION, profileId: GALAXY_PROFILE_ID });
   if (!generated.ok) throw new Error(generated.message);
+  const referenceHomeWorldId = generated.map.participants[0].homeWorldId;
   let map = generated.map;
   if (options.mirrored) {
-    const [first, second] = map.participants;
-    const swap = (id: string) => id === first.id ? second.id : first.id;
+    const participants = map.participants;
+    const ids = participants.map(participant => participant.id);
+    const reverse = new Map(ids.map((id, index) => [id, ids[ids.length - index - 1]]));
+    const homes = new Map(participants.map(participant => [participant.id, participant.homeWorldId]));
     const checked = validateGalaxyMap({ ...map,
-      participants: map.participants.map(side => ({ ...side, homeWorldId:
-        side.id === first.id ? second.homeWorldId : first.homeWorldId })),
-      worlds: map.worlds.map(world => ({ ...world, ownerId: world.ownerId === null ? null : swap(world.ownerId) })) });
+      participants: participants.map(participant => ({ ...participant,
+        homeWorldId: homes.get(reverse.get(participant.id)!)! })),
+      worlds: map.worlds.map(world => ({ ...world,
+        ownerId: world.ownerId === null ? null : reverse.get(world.ownerId)! })) });
     if (!checked.ok) throw new Error(checked.message);
     map = checked.map;
   }
@@ -179,11 +210,11 @@ export function createBaselineStart(input: BaselineInput): { state: Conquest; ma
     state.session.production.lastOrderId = 0;
     const systemId = getGalaxyDefinition(state.session.galaxy).systems.find(system =>
       system.habitable && !state.session.galaxy.systems.find(item => item.id === system.id)?.ownerId)!.id;
-    const count = options.kind === 'supply-boundary' ? 100 : 1;
-    for (const side of state.session.schedule.order) {
-      state.research[side].completed = state.researchTree.nodes.map(node => node.id);
-      state.researchJournal[side] = Object.fromEntries(state.research[side].completed.map(id => [id, 1]));
-      const candidates = buildConquestDesigns(state.research[side], state.researchTree);
+    const count = options.kind === 'supply-boundary' ? MAX_CAMPAIGN_SHIPS : 1;
+    for (const participantId of state.session.schedule.order) {
+      state.research[participantId].completed = state.researchTree.nodes.map(node => node.id);
+      state.researchJournal[participantId] = Object.fromEntries(state.research[participantId].completed.map(id => [id, 1]));
+      const candidates = buildConquestDesigns(state.research[participantId], state.researchTree);
       const design = structuredClone(options.kind === 'supply-boundary'
         ? candidates.find(candidate => candidate.hullId === 'corvette' &&
           candidate.slots.some(slot => slot.component?.kind === 'projectile'))!
@@ -191,11 +222,11 @@ export function createBaselineStart(input: BaselineInput): { state: Conquest; ma
       if (!design) throw new Error('Нет проекта для boundary-матрицы');
       if (options.kind === 'supply-boundary') {
         for (const slot of design.slots) if (slot.component?.kind === 'beam') slot.component = null;
-        state.session.treasuries[side] = { credits: 0, minerals: 0 };
+        state.session.treasuries[participantId] = { credits: 0, minerals: 0 };
       }
       for (let index = 0; index < count; index++) {
         const id = state.session.ships.length + 1;
-        state.session.ships.push({ id, factionId: side, systemId, design: structuredClone(design),
+        state.session.ships.push({ id, factionId: participantId, systemId, design: structuredClone(design),
           fuel: options.kind === 'supply-boundary' ? 0 : 3000 });
         const operation = createOperationalState(design);
         if (options.kind === 'supply-boundary') operation.ammunition.forEach(weapon => { weapon.amount = 0; });
@@ -204,10 +235,13 @@ export function createBaselineStart(input: BaselineInput): { state: Conquest; ma
     }
     state.session.production.lastOrderId = state.session.ships.length;
   }
-  return { state: conquestSchema.parse(state), map };
+  const checkedState = conquestSchema.parse(state);
+  const referenceParticipant = map.worlds.find(world => world.id === referenceHomeWorldId)?.ownerId;
+  if (!referenceParticipant) throw new Error('Не найден участник исходной опорной позиции');
+  return { state: checkedState, map, referenceParticipant };
 }
 
-function sideMetrics(): SideMetrics {
+function participantMetrics(): ParticipantMetrics {
   const missing = (): TurnMetric => ({ status: 'unavailable', reason: 'not-observed-before-stop' });
   return { firstResearch: missing(), firstResearchCompleted: missing(), firstColony: missing(),
     firstOrder: missing(), firstRelease: missing(), firstShip: missing(), firstEncounter: missing(),
@@ -216,19 +250,32 @@ function sideMetrics(): SideMetrics {
     spent: {}, released: 0, losses: 0, ownEnds: 0 };
 }
 
-function commandFor(state: Conquest, input: BaselineInput, first: ParticipantId): ConquestCommand {
-  const side = getActiveParticipant(state.session.schedule);
-  const view = getConquestView(state, side);
+function isParticipantEliminated(state: Conquest, participantId: ParticipantId): boolean {
+  return !state.session.galaxy.systems.some(world => world.ownerId === participantId) &&
+    !state.session.ships.some(ship => ship.factionId === participantId);
+}
+
+function priorOwnEnds(state: Conquest): Record<ParticipantId, number> {
+  const { order, activeIndex, round } = state.session.schedule;
+  return Object.fromEntries(order.map((participantId, index) => [
+    participantId, isParticipantEliminated(state, participantId) ? 0 :
+      Math.max(0, round - 1 + (index < activeIndex ? 1 : 0))
+  ]));
+}
+
+function commandFor(state: Conquest, input: BaselineInput, referenceParticipant: ParticipantId): ConquestCommand {
+  const participantId = getActiveParticipant(state.session.schedule);
+  const view = getConquestView(state, participantId);
   const normal = planConquestAction(view);
-  if (input.kind !== 'paid') return { kind: 'endTurn', factionId: side, expectedTurn: view.turn };
-  if (side !== first || input.schedule === 'current-ai') return normal;
+  if (input.kind !== 'paid') return { kind: 'endTurn', factionId: participantId, expectedTurn: view.turn };
+  if (participantId !== referenceParticipant || input.schedule === 'current-ai') return normal;
   if (input.schedule === 'research-first' && view.research.completed.length < view.researchTree.nodes.length) {
     return normal.kind === 'enqueueProduction'
-      ? { kind: 'endTurn', factionId: side, expectedTurn: view.turn } : normal;
+      ? { kind: 'endTurn', factionId: participantId, expectedTurn: view.turn } : normal;
   }
   if (input.schedule === 'production-first' && !view.research.activeId && !view.research.completed.length &&
     !view.ships.some(ship => ship.design.hullId !== 'colonizer') && !view.production.orders.length && !view.production.completed.length) {
-    const colony = view.galaxy.systems.find(system => system.visibility === 'explored' && system.ownerId === side);
+    const colony = view.galaxy.systems.find(system => system.visibility === 'explored' && system.ownerId === participantId);
     const design = buildConquestDesigns(view.research, view.researchTree)
       .sort((a, b) => getColonyProductionQuote(a, view.colonyOutput.rules).cost.credits -
         getColonyProductionQuote(b, view.colonyOutput.rules).cost.credits ||
@@ -237,22 +284,22 @@ function commandFor(state: Conquest, input: BaselineInput, first: ParticipantId)
         const quote = getColonyProductionQuote(candidate, view.colonyOutput.rules);
         return quote.cost.credits <= view.treasury.credits && quote.cost.minerals <= view.treasury.minerals;
       });
-    if (colony && design) return { kind: 'enqueueProduction', factionId: side, expectedTurn: view.turn,
+    if (colony && design) return { kind: 'enqueueProduction', factionId: participantId, expectedTurn: view.turn,
       systemId: colony.id, design };
-    return { kind: 'endTurn', factionId: side, expectedTurn: view.turn };
+    return { kind: 'endTurn', factionId: participantId, expectedTurn: view.turn };
   }
   return normal;
 }
 
-function observations(state: Conquest, side: ParticipantId, input: BaselineInput): string[] {
-  const view = getConquestView(state, side), reasons = ['no-further-command-in-diagnostic-schedule'];
+function observations(state: Conquest, participantId: ParticipantId, input: BaselineInput): string[] {
+  const view = getConquestView(state, participantId), reasons = ['no-further-command-in-diagnostic-schedule'];
   if (input.kind !== 'paid') reasons.push('boundary-end-only');
   if (view.research.activeId) reasons.push('research-in-progress');
   if (view.production.orders.length) reasons.push('production-in-progress');
   if (view.ships.some(ship => ship.transit)) reasons.push('ships-in-transit');
   if (view.ships.some(ship => !ship.fuel)) reasons.push('ships-with-empty-fuel');
   if (Object.values(view.operations).some(operation => operation.ammunition.some(weapon => !weapon.amount))) reasons.push('empty-ammunition');
-  if (!view.galaxy.systems.some(system => system.visibility === 'explored' && system.ownerId === side)) reasons.push('no-colonies');
+  if (!view.galaxy.systems.some(system => system.visibility === 'explored' && system.ownerId === participantId)) reasons.push('no-colonies');
   if (view.economyForecast.ok && view.economyForecast.upkeep.shortfallCredits) reasons.push('upkeep-shortfall');
   if (input.schedule === 'research-first' && view.research.completed.length < view.researchTree.nodes.length) reasons.push('production-deliberately-delayed');
   const designs = buildConquestDesigns(view.research, view.researchTree);
@@ -265,37 +312,37 @@ function observations(state: Conquest, side: ParticipantId, input: BaselineInput
 
 function measure(before: Conquest, after: Conquest, command: ConquestCommand,
   turnReceipt: Extract<ReturnType<typeof executeConquestAction>, { ok: true }>['turnReceipt'],
-  metrics: Record<string, SideMetrics>, battles: Conquest['battles']): void {
-  const side = command.factionId, metric = metrics[side], turn = command.expectedTurn;
-  const mark = (key: keyof Pick<SideMetrics, 'firstResearch' | 'firstResearchCompleted' | 'firstColony' |
+  metrics: Record<string, ParticipantMetrics>, battles: Conquest['battles']): void {
+  const participantId = command.factionId, metric = metrics[participantId], turn = command.expectedTurn;
+  const mark = (key: keyof Pick<ParticipantMetrics, 'firstResearch' | 'firstResearchCompleted' | 'firstColony' |
     'firstOrder' | 'firstRelease' | 'firstShip' | 'firstEncounter'>) => {
     if (metric[key].status !== 'measured') metric[key] = { status: 'measured', turn };
   };
   if (command.kind === 'research') mark('firstResearch');
   if (command.kind === 'enqueueProduction') mark('firstOrder');
   if (command.kind === 'deployProduction') mark('firstShip');
-  if (after.research[side].completed.length > before.research[side].completed.length) mark('firstResearchCompleted');
-  for (const faction of after.session.schedule.order) {
-    if (metrics[faction].firstColony.status !== 'measured' && after.session.galaxy.systems.some(system =>
-      system.ownerId === faction && before.session.galaxy.systems.find(item => item.id === system.id)?.ownerId !== faction)) {
-      metrics[faction].firstColony = { status: 'measured', turn };
+  if (after.research[participantId].completed.length > before.research[participantId].completed.length) mark('firstResearchCompleted');
+  for (const factionId of after.session.schedule.order) {
+    if (metrics[factionId].firstColony.status !== 'measured' && after.session.galaxy.systems.some(system =>
+      system.ownerId === factionId && before.session.galaxy.systems.find(item => item.id === system.id)?.ownerId !== factionId)) {
+      metrics[factionId].firstColony = { status: 'measured', turn };
     }
   }
-  const releases = after.colonyOutput.production.completed.filter(record => record.factionId === side &&
+  const releases = after.colonyOutput.production.completed.filter(record => record.factionId === participantId &&
     !before.colonyOutput.production.completed.some(old => old.id === record.id));
   if (releases.length) { mark('firstRelease'); metric.released += releases.length; }
-  const treasuryBefore = before.session.treasuries[side], treasuryAfter = after.session.treasuries[side];
+  const treasuryBefore = before.session.treasuries[participantId], treasuryAfter = after.session.treasuries[participantId];
   if (command.kind === 'endTurn') {
-    if (!turnReceipt || turnReceipt.factionId !== side || turnReceipt.turn !== turn) {
+    if (!turnReceipt || turnReceipt.factionId !== participantId || turnReceipt.turn !== turn) {
       throw new Error('Нет квитанции выпуска для успешного конца хода');
     }
-    for (const faction of after.session.schedule.order) {
-      const count = after.session.galaxy.systems.filter(system => system.ownerId === faction &&
+    for (const factionId of after.session.schedule.order) {
+      const count = after.session.galaxy.systems.filter(system => system.ownerId === factionId &&
         !before.session.galaxy.systems.find(item => item.id === system.id)!.ownerId).length;
       const cost = { credits: count * after.rules.population.foundingCost.credits,
         minerals: count * after.rules.population.foundingCost.minerals };
       if (count) {
-        const spending = metrics[faction].spent.founding ??= { credits: 0, minerals: 0 };
+        const spending = metrics[factionId].spent.founding ??= { credits: 0, minerals: 0 };
         spending.credits += cost.credits; spending.minerals += cost.minerals;
       }
     }
@@ -307,7 +354,7 @@ function measure(before: Conquest, after: Conquest, command: ConquestCommand,
     metric.researchSpent += turnReceipt.research.spent;
     metric.researchOverflow += turnReceipt.research.overflow;
     metric.researchReserve = turnReceipt.research.reserveAfter;
-    metric.researchProgress = Object.values(after.research[side].progress).reduce((sum, value) => sum + value, 0);
+    metric.researchProgress = Object.values(after.research[participantId].progress).reduce((sum, value) => sum + value, 0);
     metric.culturePoints += turnReceipt.reserves.culture.produced;
     const upkeep = metric.spent.upkeep ??= { credits: 0, minerals: 0 };
     upkeep.credits += turnReceipt.creditsPaid;
@@ -321,20 +368,21 @@ function measure(before: Conquest, after: Conquest, command: ConquestCommand,
   }
   for (const battle of after.battles.filter(report => report.id > before.lastBattleId)) {
     battles.push(battle);
-    for (const faction of after.session.schedule.order) {
-      const participant = battle.participants.some(ship => ship.factionId === faction);
-      if (participant && metrics[faction].firstEncounter.status !== 'measured') {
-        metrics[faction].firstEncounter = { status: 'measured', turn };
+    for (const factionId of after.session.schedule.order) {
+      const participant = battle.participants.some(ship => ship.factionId === factionId);
+      if (participant && metrics[factionId].firstEncounter.status !== 'measured') {
+        metrics[factionId].firstEncounter = { status: 'measured', turn };
       }
-      metrics[faction].losses += battle.destroyed.filter(id =>
-        battle.participants.some(ship => ship.id === id && ship.factionId === faction)).length;
+      metrics[factionId].losses += battle.destroyed.filter(id =>
+        battle.participants.some(ship => ship.id === id && ship.factionId === factionId)).length;
     }
   }
 }
 
-export function getBaselineWindowAdvance(before: Conquest, after: Conquest, id: string): 0 | 1 {
+export function getBaselineWindowAdvance(before: Conquest, after: Conquest, id: string): number {
   const advanced = after.session.schedule.turn - before.session.schedule.turn;
-  if (advanced === 1 || advanced === 0 && getConquestOutcome(after).status === 'completed') return advanced;
+  if (Number.isInteger(advanced) && advanced >= 1 && advanced <= before.session.schedule.order.length ||
+    advanced === 0 && getConquestOutcome(after).status === 'completed') return advanced;
   throw new Error(`Принятое окно baseline не продвинуло ход: ${id}`);
 }
 
@@ -346,31 +394,45 @@ export function runBaseline(input: BaselineInput, resume?: { state: unknown; tur
     throw new Error('Недопустимые параметры трассы baseline');
   }
   let state = resume ? decodeConquestSave(encodeConquestSave(resume.state)) : start.state;
-  // Первый в расстановке — участник на исходном первом доме (при зеркале это второй в массиве).
-  const first = start.map.participants[options.mirrored ? 1 : 0].id;
-  const sides = state.session.schedule.order;
+  const referenceParticipant = start.referenceParticipant;
+  const participantIds = state.session.schedule.order;
+  const horizonOwnEnds = Math.ceil(options.maxTurns / options.participantCount);
+  const completedOwnEnds = priorOwnEnds(state);
   const result: BaselineRun = {
-    input: options, versions: { baseline: 13, save: 17, rules: 14, battlePolicy: state.battlePolicy, tree: 11, tacticalRules: 'design-combat-v1' },
-    map: start.map, lineups: { first, second: sides.find(id => id !== first)! },
+    input: options, versions: { baseline: BASELINE_VERSION, save: CONQUEST_SAVE_VERSION,
+      rules: CONQUEST_RULES_VERSION, battlePolicy: state.battlePolicy, tree: state.researchTree.version,
+      tacticalRules: 'design-combat-v1' },
+    map: start.map, participantOrder: [...participantIds], referenceParticipant,
     controllers: 'diagnostic-all-ai-command-runner', status: 'timeout', outcome: getConquestOutcome(state),
     turnsExecuted: resume?.turnsExecuted ?? 0, commands: [],
-    metrics: Object.fromEntries(sides.map(id => [id, sideMetrics()])),
+    metrics: Object.fromEntries(participantIds.map(id => [id, participantMetrics()])),
     battles: [], battleTimeouts: 0,
-    population: Object.fromEntries(sides.map(id => [id, { total: 0, capacity: 0 }])), finalState: state, checkpoint: null
+    population: Object.fromEntries(participantIds.map(id => [id, { total: 0, capacity: 0 }])), finalState: state, checkpoint: null
   };
-  if (resume && (!Number.isInteger(resume.turnsExecuted) || resume.turnsExecuted < 0 ||
-    resume.turnsExecuted > options.maxTurns || state.session.schedule.turn !== start.state.session.schedule.turn + resume.turnsExecuted ||
-    JSON.stringify(state.session.galaxy.map) !== JSON.stringify(start.map) || state.seed !== options.campaignSeed)) {
-    throw new Error('Checkpoint не соответствует входу baseline');
+  if (resume) {
+    const invalid: string[] = [];
+    if (!Number.isInteger(resume.turnsExecuted) || resume.turnsExecuted < 0 ||
+      resume.turnsExecuted > options.maxTurns) invalid.push('turnsExecuted');
+    if (state.session.schedule.turn !== start.state.session.schedule.turn + resume.turnsExecuted) {
+      invalid.push(`schedule=${state.session.schedule.turn}/${start.state.session.schedule.turn}+${resume.turnsExecuted}`);
+    }
+    if (JSON.stringify(state.session.galaxy.map) !== JSON.stringify(start.map)) invalid.push('map');
+    if (state.seed !== options.campaignSeed) invalid.push('seed');
+    if (invalid.length) throw new Error(`Checkpoint не соответствует входу baseline: ${invalid.join(',')}`);
   }
-  while (result.turnsExecuted < options.maxTurns && getConquestOutcome(state).status === 'ongoing') {
+  const horizonReached = () => participantIds.every(participantId =>
+    isParticipantEliminated(state, participantId) ||
+      completedOwnEnds[participantId] + result.metrics[participantId].ownEnds >= horizonOwnEnds);
+  let traceCheckpointEmitted = false;
+  while (result.turnsExecuted < options.maxTurns && !horizonReached() &&
+    getConquestOutcome(state).status === 'ongoing') {
     let candidate = state;
     const records: CommandRecord[] = [], steps: { before: Conquest; after: Conquest; command: ConquestCommand;
       turnReceipt?: Extract<ReturnType<typeof executeConquestAction>, { ok: true }>['turnReceipt'] }[] = [];
     for (let action = 0; action < 24; action++) {
       const command: ConquestCommand = action === 23
         ? { kind: 'endTurn', factionId: getActiveParticipant(candidate.session.schedule), expectedTurn: candidate.session.schedule.turn }
-        : commandFor(candidate, options, first);
+        : commandFor(candidate, options, referenceParticipant);
       const record: CommandRecord = { command, result: 'accepted',
         ...(command.kind === 'endTurn' ? { endTurnObservations: observations(candidate, command.factionId, options) } : {}) };
       records.push(record);
@@ -391,22 +453,26 @@ export function runBaseline(input: BaselineInput, resume?: { state: unknown; tur
     const advanced = getBaselineWindowAdvance(state, candidate, options.id);
     for (const step of steps) measure(step.before, step.after, step.command, step.turnReceipt, result.metrics, result.battles);
     result.turnsExecuted += advanced;
-    if (diagnostics) diagnostics.onWindow(traceWindow(state, candidate, records, result.turnsExecuted),
-      diagnostics.checkpointAt === result.turnsExecuted && candidate.session.schedule.turn > state.session.schedule.turn
-        ? encodeConquestSave(candidate) : undefined);
+    if (diagnostics) {
+      const checkpointJson = !traceCheckpointEmitted && diagnostics.checkpointAt !== undefined &&
+        result.turnsExecuted >= diagnostics.checkpointAt && candidate.session.schedule.turn > state.session.schedule.turn
+        ? encodeConquestSave(candidate) : undefined;
+      if (checkpointJson) traceCheckpointEmitted = true;
+      diagnostics.onWindow(traceWindow(state, candidate, records, result.turnsExecuted), checkpointJson);
+    }
     state = candidate;
-    if (!resume && result.turnsExecuted === Math.min(4, options.maxTurns)) {
+    if (!resume && !result.checkpoint && result.turnsExecuted >= Math.min(4, options.maxTurns)) {
       result.checkpoint = { turnsExecuted: result.turnsExecuted, json: encodeConquestSave(state) };
     }
   }
   result.outcome = getConquestOutcome(state);
   if (result.outcome.status === 'completed') result.status = 'completed';
   result.finalState = state;
-  for (const faction of state.session.schedule.order) {
-    const colonies = state.session.galaxy.systems.filter(system => system.ownerId === faction);
-    result.population[faction] = {
+  for (const participantId of state.session.schedule.order) {
+    const colonies = state.session.galaxy.systems.filter(system => system.ownerId === participantId);
+    result.population[participantId] = {
       total: colonies.reduce((sum, colony) => sum + state.population[colony.id].population, 0),
-      capacity: getConquestView(state, faction).population.reduce((sum, colony) => sum + colony.capacity, 0)
+      capacity: getConquestView(state, participantId).population.reduce((sum, colony) => sum + colony.capacity, 0)
     };
   }
   result.battleTimeouts = result.battles.filter(battle => battle.timedOut).length;
@@ -439,7 +505,7 @@ export function verifyBaseline(run: BaselineRun): { repeat: 'passed'; roundTrip:
 export function summarizeBaseline(runs: BaselineRun[]) {
   const groups = new Map<string, BaselineRun[]>();
   for (const run of runs) {
-    const key = `${run.input.kind}/${run.input.worldCount}/${run.input.schedule}`;
+    const key = `P=${run.input.participantCount}/${run.input.kind}/${run.input.worldCount}/${run.input.schedule}`;
     const group = groups.get(key) ?? [];
     group.push(run); groups.set(key, group);
   }
@@ -451,21 +517,27 @@ export function summarizeBaseline(runs: BaselineRun[]) {
           (sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2, max: sorted[sorted.length - 1] }
         : { status: 'unavailable' as const, reason: 'no-observations' };
     };
-    const milestones = (lineup: 'first' | 'second') => Object.fromEntries(
-      (['firstResearch', 'firstResearchCompleted', 'firstColony', 'firstOrder', 'firstRelease', 'firstShip',
-        'firstEncounter'] as const).map(key => {
-        const measurements = values.map(run => run.metrics[run.lineups[lineup]][key]);
-        return [key, { distribution: distribution(measurements.flatMap(metric =>
-          metric.status === 'measured' ? [metric.turn] : [])), censored: measurements.filter(metric =>
-          metric.status === 'timeout').length, unavailable: measurements.filter(metric => metric.status === 'unavailable').length }];
-      }));
+    const participants = Object.fromEntries(values[0].participantOrder.map(participantId => {
+      const milestones = Object.fromEntries(
+        (['firstResearch', 'firstResearchCompleted', 'firstColony', 'firstOrder', 'firstRelease', 'firstShip',
+          'firstEncounter'] as const).map(key => {
+          const measurements = values.map(run => run.metrics[participantId][key]);
+          return [key, { distribution: distribution(measurements.flatMap(metric =>
+            metric.status === 'measured' ? [metric.turn] : [])), censored: measurements.filter(metric =>
+            metric.status === 'timeout').length, unavailable: measurements.filter(metric => metric.status === 'unavailable').length }];
+        }));
+      return [participantId, {
+        wins: values.filter(run => run.outcome.status === 'completed' && run.outcome.winner === participantId).length,
+        ownEnds: distribution(values.map(run => run.metrics[participantId].ownEnds)),
+        eliminated: values.filter(run => isParticipantEliminated(run.finalState, participantId)).length,
+        milestones
+      }];
+    }));
     return { group, n: values.length, completed: values.filter(run => run.status === 'completed').length,
       timeout: values.filter(run => run.status === 'timeout').length,
       executorErrors: values.filter(run => run.status === 'executor-error').length,
-      firstWins: values.filter(run => run.outcome.status === 'completed' && run.outcome.winner === run.lineups.first).length,
-      secondWins: values.filter(run => run.outcome.status === 'completed' && run.outcome.winner === run.lineups.second).length,
       completionTurns: distribution(values.filter(run => run.status === 'completed').map(run => run.turnsExecuted)),
-      first: milestones('first'), second: milestones('second'),
+      participants,
       losses: distribution(values.map(run =>
         Object.values(run.metrics).reduce((sum, metric) => sum + metric.losses, 0))),
       battleTimeouts: values.reduce((sum, run) => sum + run.battleTimeouts, 0),
