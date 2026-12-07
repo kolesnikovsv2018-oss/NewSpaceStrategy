@@ -350,10 +350,13 @@ function measure(before: Conquest, after: Conquest, command: ConquestCommand,
     metric.gross.credits += turnReceipt.populationIncome.credits;
     metric.gross.minerals += turnReceipt.populationIncome.minerals + turnReceipt.miningMinerals;
     metric.productionPoints += turnReceipt.productionPoints;
-    metric.researchPoints += turnReceipt.reserves.research.produced;
+    const anomalyResearch = after.missions.claimedRewards.filter(claim =>
+      claim.factionId === participantId && claim.completedTurn === turn)
+      .reduce((sum, claim) => sum + claim.researchGranted, 0);
+    metric.researchPoints += turnReceipt.reserves.research.produced + anomalyResearch;
     metric.researchSpent += turnReceipt.research.spent;
     metric.researchOverflow += turnReceipt.research.overflow;
-    metric.researchReserve = turnReceipt.research.reserveAfter;
+    metric.researchReserve = after.colonyOutput.reserves[participantId].research;
     metric.researchProgress = Object.values(after.research[participantId].progress).reduce((sum, value) => sum + value, 0);
     metric.culturePoints += turnReceipt.reserves.culture.produced;
     const upkeep = metric.spent.upkeep ??= { credits: 0, minerals: 0 };

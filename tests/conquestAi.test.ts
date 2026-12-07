@@ -1,7 +1,9 @@
 import { expect, it, vi } from 'vitest';
-import { createConquest, conquestSchema, getConquestOutcome, getConquestView, executeConquestCommand } from '../src/domain/conquest';
+import { createConquest, conquestSchema, getConquestOutcome, getConquestView, executeConquestCommand,
+  type Conquest } from '../src/domain/conquest';
 import { buildConquestDesigns, calculateConquestDesignScore, executeConquestAiTurn, planConquestAction } from '../src/domain/conquestAi';
-import { calculateShipStats, createComponent, createDesign, installComponent, validateDesign, type ShipDesign } from '../src/domain/shipDesign';
+import { calculateShipStats, createComponent, createComponentWithId, createDesign, installComponent, validateDesign,
+  type ShipDesign } from '../src/domain/shipDesign';
 import { createOperationalState } from '../src/domain/campaignOperations';
 import { resolveConquestBattle } from '../src/domain/conquestBattle';
 import type { CampaignShip } from '../src/domain/campaignShips';
@@ -29,6 +31,49 @@ function pairedDesignMean(first: ShipDesign, second: ShipDesign): number {
     total += (score(run('player-01'), 'player-01') + score(run('player-02'), 'player-02')) / 2;
   }
   return total / seeds.length;
+}
+
+function missionReadyState(): Conquest {
+  const state = createConquest({ mode: 'local' }, undefined, 73);
+  const anomaly = state.anomalies[0];
+  const missionShip = state.session.ships.find(ship => ship.id === 1)!;
+  missionShip.systemId = anomaly.systemId;
+  state.surveys['player-01'][anomaly.systemId] = state.environment[anomaly.systemId];
+  const researchIds = state.researchTree.nodes.map(node => node.id);
+  state.research['player-01'].completed = researchIds;
+  state.researchJournal['player-01'] = Object.fromEntries(researchIds.map(id => [id, 1]));
+  const home = state.session.galaxy.systems.find(system => system.ownerId === 'player-01')!.id;
+  state.colonyOutput.assignments[home] = { industry: 5000, research: 0, culture: 0 };
+  const corvette = createDesign('corvette', true);
+  state.session.production.lastOrderId = 3;
+  state.session.ships.push({ id: 3, factionId: 'player-01', systemId: anomaly.systemId,
+    design: corvette, fuel: 3000 });
+  state.operations['3'] = createOperationalState(corvette);
+  return conquestSchema.parse(state);
+}
+
+function missionBackedSupplyState(field: boolean): Conquest {
+  const state = missionReadyState();
+  const anomaly = state.anomalies[0];
+  const home = state.session.galaxy.systems.find(system => system.ownerId === 'player-01')!.id;
+  const missionShip = state.session.ships.find(ship => ship.id === 1)!;
+  state.missions.lastMissionId = 1;
+  state.missions.active = [{ id: 1, factionId: 'player-01', kind: 'anomaly-survey',
+    anomalyId: anomaly.id, shipId: missionShip.id, progress: 0 }];
+  const logisticsDesign = installComponent(createDesign('corvette', true), 'service_1',
+    createComponentWithId('logistics', 'ai-logistics-test'));
+  state.session.production.lastOrderId = 3;
+  state.session.ships.find(ship => ship.id === 3)!.design = logisticsDesign;
+  state.session.ships.find(ship => ship.id === 3)!.systemId = field ? anomaly.systemId : home;
+  state.operations['3'] = { ...createOperationalState(logisticsDesign), logisticsStock: field ? 1000 : 0 };
+  if (field) {
+    const targetDesign = createDesign('fighter', true);
+    state.session.production.lastOrderId = 4;
+    state.session.ships.push({ id: 4, factionId: 'player-01', systemId: anomaly.systemId,
+      design: targetDesign, fuel: 0 });
+    state.operations['4'] = createOperationalState(targetDesign);
+  }
+  return conquestSchema.parse(state);
 }
 
 it('constructs legal deterministic candidates without clocks or random factories', () => {
@@ -114,6 +159,75 @@ it('does not change its plan when only hidden enemy resources and research diffe
   const firstView = getConquestView(first, 'player-01'), secondView = getConquestView(second, 'player-01');
   expect(firstView).toEqual(secondView);
   expect(planConquestAction(firstView)).toEqual(planConquestAction(secondView));
+});
+
+it('plans an anomaly expedition from own observation and advances it within the bounded AI turn', () => {
+  let state = missionReadyState();
+  state.session.ships = state.session.ships.filter(ship => ship.id !== 1);
+  delete state.operations['1'];
+  state.session.ships.find(ship => ship.id === 3)!.fuel = 0;
+  state.victory.enabled = ['science', 'diplomacy'];
+  state = conquestSchema.parse(state);
+  const view = getConquestView(state, 'player-01');
+  const anomaly = state.anomalies[0];
+  const action = planConquestAction(view);
+  expect(action).toMatchObject({ kind: 'startAnomalyMission', systemId: anomaly.systemId, shipId: 3 });
+
+  const hiddenState = structuredClone(state);
+  const visible = new Set(view.galaxy.systems.filter(system => system.visibility === 'explored')
+    .map(system => system.id));
+  const hiddenWorld = hiddenState.session.galaxy.systems.find(system =>
+    !visible.has(system.id) && system.ownerId === null)!;
+  hiddenState.session.production.lastOrderId = 4;
+  const enemyDesign = createDesign('fighter', true);
+  hiddenState.session.ships.push({ id: 4, factionId: 'player-02', systemId: hiddenWorld.id,
+    design: enemyDesign, fuel: 3000 });
+  hiddenState.operations['4'] = createOperationalState(enemyDesign);
+  const hiddenView = getConquestView(conquestSchema.parse(hiddenState), 'player-01');
+  expect(hiddenView).toEqual(view);
+  expect(planConquestAction(hiddenView)).toEqual(action);
+
+  const result = executeConquestAiTurn(state, 'player-01', state.session.schedule.turn);
+  expect(result).toMatchObject({ ok: true, turnReceipt: expect.any(Object) });
+  if (!result.ok) throw new Error(result.message);
+  expect(result.state.missions.active).toMatchObject([{ id: 1, anomalyId: anomaly.id, shipId: 3, progress: 1 }]);
+});
+
+it('keeps combat ships available for an enabled military victory instead of starting optional expeditions', () => {
+  const state = missionReadyState();
+  state.session.ships = state.session.ships.filter(ship => ship.id !== 1);
+  delete state.operations['1'];
+  state.session.ships.find(ship => ship.id === 3)!.fuel = 0;
+  state.victory.enabled = ['military'];
+  const validState = conquestSchema.parse(state);
+  const action = planConquestAction(getConquestView(validState, 'player-01'));
+  expect(action.kind).not.toBe('startAnomalyMission');
+});
+
+it.each([
+  ['loadLogistics', false],
+  ['fieldSupply', true]
+] as const)('uses bounded quotes when planning %s', (expectedKind, field) => {
+  const state = missionBackedSupplyState(field);
+  const action = planConquestAction(getConquestView(state, 'player-01'));
+  expect(action.kind).toBe(expectedKind);
+  if (field) {
+    expect(action).toMatchObject({ kind: 'fieldSupply', systemId: state.anomalies[0].systemId,
+      sourceShipId: 3, targetShipId: 4 });
+    const result = executeConquestCommand(state, action);
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.message);
+    expect(result.state.operations['3']).toMatchObject({ logisticsStock: 0, logisticsUsedThisTurn: 1000 });
+    expect(result.state.session.ships.find(ship => ship.id === 4)?.fuel).toBe(1000);
+    expect(result.state.operations['4']).toEqual(state.operations['4']);
+  } else {
+    expect(action).toMatchObject({ kind: 'loadLogistics', systemId: 'sol', shipId: 3 });
+    const result = executeConquestCommand(state, action);
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.message);
+    expect(result.state.operations['3']).toMatchObject({ logisticsStock: 4000 });
+    expect(result.state.session.treasuries['player-01']).toEqual({ credits: 80, minerals: 42 });
+  }
 });
 
 it('assigns a newly founded colony legally before AI production', () => {

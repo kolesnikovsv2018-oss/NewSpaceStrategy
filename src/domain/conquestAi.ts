@@ -5,7 +5,9 @@ import { getCampaignVariantProfile, getCampaignVariantTier, getResearchAccess, i
   hasTacticalVariant, hasColonizationAccess, type ResearchState, type ResearchTree } from './campaignResearch';
 import { getProductionQuote } from './production';
 import { getColonyProductionQuote } from './campaignOutput';
-import { createOperationalState } from './campaignOperations';
+import { createOperationalState, getLogisticsCapabilities } from './campaignOperations';
+import { ANOMALY_MISSION_COST } from './campaignMissions';
+import { getFieldSupplyQuote, getLogisticsLoadQuote } from './campaignSupply';
 import { conquestSchema, executeConquestAction, getConquestOutcome, getConquestView, type ConquestCommand, type ConquestView, type ConquestResult } from './conquest';
 import { shouldAcceptDiplomacyProposal, type DiplomacyScoreInput } from './campaignDiplomacy';
 import { participantIdSchema } from './campaign';
@@ -131,6 +133,7 @@ export function buildConquestDesigns(research: ResearchState, tree: ResearchTree
         if (slot.kind === 'armor' && (variant === 4 || variant === 6)) component = variantComponents.get('armor');
         if (slot.kind === 'shield' && (variant === 5 || variant === 7)) component = variantComponents.get('shield');
         if (slot.kind === 'projectile' && (variant === 2 || variant === 3)) component = variantComponents.get('projectile');
+        if (slot.id === 'service_1' && variant === 7) component = variantComponents.get('logistics');
         return { id: slot.id, component: component ? structuredClone(component) : null };
       }) };
     const signature = JSON.stringify([design.hullId, design.hullVariant, design.strategicEquipment, design.slots]);
@@ -212,7 +215,8 @@ type ConquestMission = { kind: 'defend' | 'attack' | 'recon' | 'return'; destina
 
 function hasCombatReadiness(view: ConquestView, ship: AiShip): boolean {
   const operation = view.operations[String(ship.id)];
-  return ship.design.hullId !== 'colonizer' && operation.hull > 0 &&
+  return !view.missions.active.some(mission => mission.shipId === ship.id) &&
+    ship.design.hullId !== 'colonizer' && operation.hull > 0 &&
     !view.workProjects.some(project => project.kind === 'refit' && project.shipId === ship.id) &&
     ship.design.slots.some(slot => slot.component?.kind === 'beam' ||
       slot.component?.kind === 'projectile' && operation.ammunition.some(weapon => weapon.slotId === slot.id && weapon.amount > 0));
@@ -376,12 +380,16 @@ export function planConquestAction(view: ConquestView): ConquestCommand {
       return { ...fields, kind: 'research', technologyId: node.id };
     }
   }
+  const redundantMission = view.missions.active.find(mission =>
+    view.anomalies.some(anomaly => anomaly.id === mission.anomalyId && anomaly.claimed));
+  if (redundantMission) return { ...fields, kind: 'cancelAnomalyMission', missionId: redundantMission.id };
   const rally = selectConquestRally(view);
   const ships = rally ? [...view.ships].sort((left, right) =>
     Number(left.systemId === rally.id) - Number(right.systemId === rally.id)) : view.ships;
   for (const ship of ships) {
     if (ship.transit) continue;
     if (view.workProjects.some(project => project.kind === 'refit' && project.shipId === ship.id)) continue;
+    if (view.missions.active.some(mission => mission.shipId === ship.id)) continue;
     const founding = view.colonization.find(item => item.systemId === ship.systemId);
     const colonizer = ship.design.hullId === 'colonizer';
     if (colonizer && founding?.quote.ok && !view.enemies.some(enemy => enemy.systemId === ship.systemId)) {
@@ -389,6 +397,27 @@ export function planConquestAction(view: ConquestView): ConquestCommand {
     }
     const home = colonies.some(system => system.id === ship.systemId), maximum = createOperationalState(ship.design);
     const operation = view.operations[String(ship.id)];
+    const logistics = getLogisticsCapabilities(ship.design);
+    if (logistics.stockCapacity > 0) {
+      if (home) {
+        const quote = getLogisticsLoadQuote(ship, operation, true);
+        if (quote.ok && afford(quote.cost.credits, quote.cost.minerals)) {
+          return { ...fields, kind: 'loadLogistics', systemId: ship.systemId, shipId: ship.id };
+        }
+      } else {
+        const targets = view.ships.filter(target => target.id !== ship.id && !target.transit &&
+          target.factionId === factionId &&
+          getWorldDistance(view.galaxy.systems, ship.systemId, target.systemId) <= logistics.range &&
+          !colonies.some(colony => colony.id === target.systemId) &&
+          target.fuel < getTravelCapabilities(target.design.strategicEquipment).fuelCapacity)
+          .sort((left, right) => left.id - right.id);
+        for (const target of targets) {
+          const quote = getFieldSupplyQuote(ship, operation, target, view.galaxy.systems);
+          if (quote.ok) return { ...fields, kind: 'fieldSupply', systemId: ship.systemId,
+            sourceShipId: ship.id, targetShipId: target.id };
+        }
+      }
+    }
     if (home && operation.hull < maximum.hull * 0.8) {
       const missing = maximum.hull - operation.hull;
       if (afford(Math.ceil(missing / 10), Math.ceil(missing / 25))) return { ...fields, kind: 'repairShip', systemId: ship.systemId, shipId: ship.id };
@@ -469,6 +498,18 @@ export function planConquestAction(view: ConquestView): ConquestCommand {
       return { ...fields, kind: 'sendShip', systemId: ship.systemId, shipId: ship.id, destinationId: destination.id };
     }
   }
+  if (!view.victory.enabled.includes('military') && !view.missions.active.length &&
+    view.colonyOutput.reserves.research <
+    view.colonyOutput.reserveCaps.research) {
+    const anomaly = view.anomalies.find(item => !item.claimed &&
+      !view.enemies.some(enemy => enemy.systemId === item.systemId));
+    const ship = anomaly && view.ships.filter(candidate => !candidate.transit &&
+      candidate.systemId === anomaly.systemId && candidate.design.hullId !== 'colonizer')
+      .sort((left, right) => left.id - right.id)[0];
+    if (anomaly && ship && afford(ANOMALY_MISSION_COST.credits, ANOMALY_MISSION_COST.minerals)) {
+      return { ...fields, kind: 'startAnomalyMission', systemId: anomaly.systemId, shipId: ship.id };
+    }
+  }
   const orders = view.production.orders, completedRecords = view.production.completed;
   const allRecords = [...view.ships, ...orders, ...completedRecords];
   const source = colonies.find(system => orders.filter(order => order.systemId === system.id).length < 3);
@@ -501,6 +542,26 @@ export function planConquestAction(view: ConquestView): ConquestCommand {
       quote = getColonyProductionQuote(design, view.colonyOutput.rules);
     if (colonizationTargets.some(target => fullReach(design, source.id, target.id)) && afford(quote.cost.credits + 5, quote.cost.minerals)) {
       return { ...fields, kind: 'enqueueProduction', systemId: source.id, design };
+    }
+  }
+  const logisticsShips = view.ships.some(ship => ship.design.slots.some(slot => slot.component?.kind === 'logistics'));
+  const logisticsOrders = [...orders, ...completedRecords].some(record =>
+    record.design.slots.some(slot => slot.component?.kind === 'logistics'));
+  const fieldFuelNeed = view.ships.some(ship => !ship.transit &&
+    !colonies.some(colony => colony.id === ship.systemId) &&
+    ship.fuel < getTravelCapabilities(ship.design.strategicEquipment).fuelCapacity);
+  if (colonies.length && fieldFuelNeed && !logisticsShips && !logisticsOrders) {
+    const design = buildConquestDesigns(view.research, view.researchTree)
+      .filter(candidate => candidate.slots.some(slot => slot.component?.kind === 'logistics'))
+      .sort((left, right) => getProductionQuote(left).cost.credits - getProductionQuote(right).cost.credits ||
+        (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))[0];
+    if (design) {
+      const colony = colonies.find(system => orders.filter(order => order.systemId === system.id).length +
+        view.workProjects.filter(project => project.systemId === system.id).length < 3);
+      const quote = colony && getColonyProductionQuote(design, view.colonyOutput.rules);
+      if (colony && quote && afford(quote.cost.credits + 5, quote.cost.minerals)) {
+        return { ...fields, kind: 'enqueueProduction', systemId: colony.id, design };
+      }
     }
   }
   const combatRecords = allRecords.filter(record => record.design.hullId !== 'colonizer');

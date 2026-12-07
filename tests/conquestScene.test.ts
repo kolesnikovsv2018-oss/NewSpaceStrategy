@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, expect, it, vi } from 'vitest';
 import { conquestSchema, createConquest, executeConquestCommand, type Conquest } from '../src/domain/conquest';
-import { createDesign } from '../src/domain/shipDesign';
+import { createComponentWithId, createDesign, installComponent } from '../src/domain/shipDesign';
 import { getColonyProductionQuote } from '../src/domain/campaignOutput';
 import { createCombatDesign, isCombatPresetDesign } from '../src/domain/combatPresets';
 import { createOperationalState, getRefitQuote } from '../src/domain/campaignOperations';
@@ -83,7 +83,8 @@ function fixture(storage = new Map<string, string>(), initialize = true, width =
   const tasks: { callback: () => void; remove: ReturnType<typeof vi.fn> }[] = [];
   const scene = new ConquestScene();
   const owner = scene as unknown as { state: Conquest; phase: string; page: number; tab: string;
-    observer: Conquest['participants'][number]['id']; selected: string; replace(state: Conquest): void; render(): void;
+    observer: Conquest['participants'][number]['id']; selected: string; narrowSection: string;
+    replace(state: Conquest): void; render(): void;
     forwardEscape(event: Pick<KeyboardEvent, 'key' | 'defaultPrevented'>): void };
   const input = Object.assign(new EventEmitter(), { keyboard });
   Object.assign(scene, { cameras: { main: { width, height } }, input, events,
@@ -103,6 +104,62 @@ function fixture(storage = new Map<string, string>(), initialize = true, width =
   };
   return { scene, owner, nodes, events, keyboard, input, tasks, storage, read, write, find, click };
 }
+
+it('stores the selected anomaly reward policy when creating a campaign', () => {
+  const test = fixture(new Map(), false);
+  test.click('conquest-anomaly-reward-policy');
+  expect(test.find('conquest-anomaly-reward-policy').text).toContain('только первому исследователю');
+  test.click('conquest-new-local');
+  expect(test.owner.state.missions.rewardPolicy).toBe('global-first-claim');
+});
+
+it.each([[1280, 720], [390, 844]] as const)('starts a visible anomaly mission from the %s×%s interface', (width, height) => {
+  const state = createConquest();
+  const anomaly = state.anomalies[0];
+  state.session.ships[0].systemId = anomaly.systemId;
+  const valid = conquestSchema.parse(state), treasuryBefore = valid.session.treasuries['player-01'];
+  const test = fixture(new Map(), true, width, height);
+  test.owner.replace(valid);
+  test.owner.tab = 'missions';
+  test.owner.narrowSection = 'missions';
+  test.owner.render();
+
+  test.click('conquest-anomaly-mission');
+  test.click('choice-0');
+  expect(test.owner.state.missions.active).toMatchObject([{ id: 1, shipId: 1, progress: 0 }]);
+  expect(test.owner.state.session.treasuries['player-01']).toEqual({
+    credits: treasuryBefore.credits - 100, minerals: treasuryBefore.minerals - 50
+  });
+  expect(test.nodes.some(node => node.text.includes('Экспедиция #1 · 0/2 собственных ходов'))).toBe(true);
+});
+
+it.each([[1280, 720], [390, 844]] as const)('loads and transfers finite fuel through the %s×%s fleet interface', (width, height) => {
+  const state = createConquest();
+  const source = state.session.ships.find(ship => ship.id === 1)!;
+  const design = installComponent(createDesign('corvette', true), 'service_1',
+    createComponentWithId('logistics', 'scene-logistics'));
+  state.research['player-01'].completed = ['applied'];
+  state.researchJournal['player-01'] = { applied: 1 };
+  source.design = design;
+  state.operations['1'] = createOperationalState(design);
+  state.session.production.lastOrderId = 3;
+  state.session.ships.push({ id: 3, factionId: 'player-01', systemId: 'rift',
+    design: createDesign('fighter', true), fuel: 0 });
+  state.operations['3'] = createOperationalState(state.session.ships.find(ship => ship.id === 3)!.design);
+
+  const test = fixture(new Map(), true, width, height);
+  test.owner.replace(conquestSchema.parse(state));
+  test.owner.tab = 'fleet';
+  test.owner.narrowSection = 'fleet';
+  test.owner.render();
+  test.click('conquest-ship-1');
+  test.click('conquest-load-logistics');
+  expect(test.owner.state.operations['1'].logisticsStock).toBe(4000);
+  test.click('conquest-field-supply');
+  test.click('choice-0');
+  expect(test.owner.state.operations['1']).toMatchObject({ logisticsStock: 3000, logisticsUsedThisTurn: 1000 });
+  expect(test.owner.state.session.ships.find(ship => ship.id === 3)?.fuel).toBe(1000);
+});
 
 function distinctWorlds(): Conquest {
   // Diagnostic strict-valid snapshot: intentionally different local data at each colony.
@@ -471,7 +528,7 @@ it.each(['cancel', 'shutdown', 'supersede'])('ignores late imported trees after 
   else test.click('conquest-import-tree');
   const old = getDefaultResearchTree(); old.id = 'obsolete-tree'; read.resolve(JSON.stringify(old));
   await stale;
-  expect(test.find('conquest-tree-choice').text).toContain('orion-technologies-v11');
+  expect(test.find('conquest-tree-choice').text).toContain('orion-technologies-v12');
   expect(test.find('conquest-generation-error').text).toBe('');
   test.events.emit('shutdown');
 });

@@ -5,8 +5,8 @@ import { createDefaultRulesSnapshot, COLONY_EFFECT_TARGETS, type RulesEffect, ty
 import type { WorldType } from './worldEnvironment';
 
 export const researchIdSchema = z.string().min(1).max(64).refine(value => !/[^a-z0-9-]/.test(value));
-const kindSchema = z.enum(['engine', 'beam', 'projectile', 'shield', 'armor', 'mining', 'repair', 'scanner', 'cargoExpansion']);
-const unlockSchema = z.object({ hulls: z.array(hullIdSchema).max(7), components: z.array(kindSchema).max(9) }).strict();
+const kindSchema = z.enum(['engine', 'beam', 'projectile', 'shield', 'armor', 'mining', 'repair', 'scanner', 'cargoExpansion', 'logistics']);
+const unlockSchema = z.object({ hulls: z.array(hullIdSchema).max(7), components: z.array(kindSchema).max(10) }).strict();
 export const MAX_RESEARCH_COST = 1_000_000_000;
 const pointsSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const researchEffectSchema = z.discriminatedUnion('kind', [
@@ -21,7 +21,8 @@ const researchEffectSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('tactical-variant-unlock'), variant: z.enum(['high-thrust', 'focused', 'rapid', 'composite', 'capacitor']) }).strict(),
   z.object({ kind: z.literal('hull-variant-unlock'), variant: z.literal('reinforced') }).strict(),
   z.object({ kind: z.literal('strategic-equipment-unlock'), option: z.enum(['fast', 'extended-tank']) }).strict(),
-  z.object({ kind: z.literal('strategic-range'), maxJumpDistance: z.union([z.literal(400), z.literal(800), z.literal(1500)]) }).strict()
+  z.object({ kind: z.literal('strategic-range'), maxJumpDistance: z.union([z.literal(400), z.literal(800), z.literal(1500)]) }).strict(),
+  z.object({ kind: z.literal('sensor-range'), bonus: z.number().int().min(1).max(1000) }).strict()
 ]);
 export type ResearchEffect = z.infer<typeof researchEffectSchema>;
 const researchNodeSchema = z.object({
@@ -36,7 +37,7 @@ const variantTierSchema = z.object({
   ammo: z.number().finite().min(0).max(1), rechargeDelay: z.number().finite().min(0).max(60)
 }).strict();
 export const researchTreeSchema = z.object({
-  version: z.literal(11), id: researchIdSchema, initial: unlockSchema,
+  version: z.literal(12), id: researchIdSchema, initial: unlockSchema,
   nodes: z.array(researchNodeSchema).min(1).max(64),
   variantPolicy: z.object({ id: z.literal('component-bands-v1'), tiers: z.array(variantTierSchema).length(4) }).strict()
 }).strict().superRefine((tree, context) => {
@@ -49,6 +50,7 @@ export const researchTreeSchema = z.object({
     effect.kind === 'strategic-equipment-unlock' && effect.option === option))) fail();
   if (!effects.some(effect => effect.kind === 'colonization-unlock' && effect.worldType === 'toxic')) fail();
   if (!effects.some(effect => effect.kind === 'terraform-unlock')) fail();
+  if (!effects.some(effect => effect.kind === 'sensor-range')) fail();
   if (!effects.some(effect => effect.kind === 'equipment-variant-unlock')) fail();
   const ranges = new Set<number>(effects.flatMap(effect => effect.kind === 'strategic-range' ? [effect.maxJumpDistance] : []));
   if (![400, 800, 1500].every(range => ranges.has(range))) fail();
@@ -84,13 +86,13 @@ export function parseProfiledResearchTree(input: unknown): ProfiledResearchTree 
 }
 
 const defaultTree: ResearchTree = {
-  version: 11, id: 'orion-technologies-v11',
+  version: 12, id: 'orion-technologies-v12',
   initial: { hulls: ['fighter', 'corvette', 'colonizer'], components: ['engine', 'beam'] },
   nodes: [
     { id: 'engineering', name: 'Инженерные методы', prerequisites: [], researchCost: 2000,
       effects: [{ kind: 'variant-tier', tier: 2 }, { kind: 'strategic-range', maxJumpDistance: 400 }] },
     { id: 'applied', name: 'Прикладные службы', prerequisites: [], researchCost: 2000,
-      effects: [...['mining', 'repair', 'scanner', 'cargoExpansion'].map(component =>
+      effects: [...['mining', 'repair', 'scanner', 'cargoExpansion', 'logistics'].map(component =>
         ({ kind: 'component-unlock' as const, component: kindSchema.parse(component) })),
         { kind: 'building-unlock', buildingId: 'science-lab' }] },
     { id: 'support', name: 'Флотская инфраструктура', prerequisites: [], researchCost: 3000,
@@ -134,7 +136,9 @@ const defaultTree: ResearchTree = {
     { id: 'strategic-drive', name: 'Стратегический двигатель', prerequisites: ['engineering'], researchCost: 3000,
       effects: [{ kind: 'strategic-equipment-unlock', option: 'fast' }] },
     { id: 'strategic-tank', name: 'Топливная автономность', prerequisites: ['engineering'], researchCost: 3000,
-      effects: [{ kind: 'strategic-equipment-unlock', option: 'extended-tank' }] }
+      effects: [{ kind: 'strategic-equipment-unlock', option: 'extended-tank' }] },
+    { id: 'sensor-calibration', name: 'Калибровка сенсоров', prerequisites: ['scientific-method'], researchCost: 3000,
+      effects: [{ kind: 'sensor-range', bonus: 200 }] }
   ],
   variantPolicy: { id: 'component-bands-v1', tiers: [
     { level: 1, magnitude: 0.1, ratioStep: 0.05, ammo: 0.1, rechargeDelay: 0.5 },
@@ -149,6 +153,11 @@ export function getDefaultResearchTree(): ResearchTree { return researchTreeSche
 export function getStrategicRange(state: ResearchState, tree: ResearchTree, rules: RulesSnapshot): number {
   return Math.max(rules.travel.initialRange, ...tree.nodes.filter(node => state.completed.includes(node.id))
     .flatMap(node => node.effects.flatMap(effect => effect.kind === 'strategic-range' ? [effect.maxJumpDistance] : [])));
+}
+
+export function getSensorRangeBonus(state: ResearchState, tree: ResearchTree): number {
+  return tree.nodes.filter(node => state.completed.includes(node.id)).flatMap(node => node.effects)
+    .reduce((bonus, effect) => effect.kind === 'sensor-range' ? Math.max(bonus, effect.bonus) : bonus, 0);
 }
 
 export const researchStateSchema = z.object({
@@ -211,7 +220,7 @@ const magnitudeFields: Partial<Record<ComponentKind, readonly string[]>> = {
   beam: ['damage', 'range', 'fireRate'], projectile: ['damage', 'range', 'fireRate'],
   engine: ['thrust', 'maxSpeed', 'powerGeneration'], shield: ['capacity', 'rechargeRate'],
   armor: ['armorPoints'], mining: ['miningSpeed'], repair: ['repairRate'], scanner: ['range'],
-  cargoExpansion: ['bonusCapacity']
+  cargoExpansion: ['bonusCapacity'], logistics: ['stockCapacity', 'transferRate', 'range']
 };
 const ratioFields: Partial<Record<ComponentKind, readonly string[]>> = {
   beam: ['accuracy'], projectile: ['accuracy'], engine: ['maneuverability'], shield: ['beamResistance'],
@@ -332,6 +341,7 @@ export function describeResearchEffect(effect: ResearchEffect, tree: ResearchTre
     'стратегический двигатель: 200 гал. ед./свой ход, +75 кр.; build/refit' :
     'стратегический бак: 9.000 топлива, +60 кр.; build/refit без заправки';
   if (effect.kind === 'strategic-range') return `стратегическая дальность ${effect.maxJumpDistance} гал. ед.`;
+  if (effect.kind === 'sensor-range') return `сканеры: дополнительный радиус ${effect.bonus} гал. ед.`;
   if (effect.kind === 'hull-unlock') return `корпус ${HULLS[effect.hullId].name}`;
   if (effect.kind === 'component-unlock') return `семейство ${createComponentWithId(effect.component, 'research-label').name}`;
   if (effect.kind === 'building-unlock') return `доступ к строительству здания ${effect.buildingId}`;

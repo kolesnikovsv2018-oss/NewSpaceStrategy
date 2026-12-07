@@ -7,9 +7,29 @@
 При недоступном интерактивном ответе выбран предложенный базовый вариант;
 числа ниже — начальный баланс, не подтверждение оптимальности пользователем.
 
+## Актуально после Н19
+
+Текущее дерево — strict version12, `orion-technologies-v12`. Н19 добавил
+`sensor-calibration` после `scientific-method` (+200 к дальности собственного
+установленного рабочего scanner). Фактический радиус сканирования ограничен
+стратегической дальностью стороны; без scanner либо до завершения технологии
+бонус не действует. Видимые системы не раскрывают неисследованный тип мира или
+невидимые объекты.
+
+Научные экспедиции дают конечную seeded-награду 300–800 очков в ограниченный
+резерв; они не открывают технологию напрямую, не обходят prerequisites и не
+меняют правило максимум одного завершения за собственный ход. Полные правила
+аномалий, policy наград, сроков, паузы и сохранения приведены в
+[контракте военной кампании](CAMPAIGN_CONQUEST.md).
+
+Актуальные военные версии: save22/rules19 и rules snapshot13; дерево v12.
+Старые версии текущим reader не мигрируются. Н19 также добавил logistics как
+компонент дерева `applied`; он снабжает конечным запасом стратегического
+топлива и не связан с тактической энергией.
+
 ## Дерево и эффекты
 
-Текущее дерево Н15 — strict version11, ID `orion-technologies-v11`.
+Историческая точка Н15 — strict version11, ID `orion-technologies-v11`.
 Н15 добавил эффект `building-unlock`: applied открывает `science-lab`,
 automation — `factory`, cultural-practices — `cultural-center`
 ([здания](CAMPAIGN_OUTPUT.md), [rules](CAMPAIGN_RULES.md)).
@@ -32,7 +52,7 @@ biosphere/toxic-adaptation, typed unlock, без мгновенной смены
 | Узел | Предпосылки | Научная цена | Рабочий эффект |
 | --- | --- | --- | --- |
 | engineering | Нет | 2000 | Глобальные диапазоны оборудования tier2 |
-| applied | Нет | 2000 | mining, repair, scanner, cargoExpansion |
+| applied | Нет | 2000 | mining, repair, scanner, cargoExpansion, logistics |
 | support | Нет | 3000 | frigate, shield, armor |
 | ordnance | engineering, support | 6000 | destroyer, cruiser, projectile и tier3 |
 | capital | ordnance | 12000 | battleship и tier4 |
@@ -42,6 +62,7 @@ biosphere/toxic-adaptation, typed unlock, без мгновенной смены
 | scientific-method | applied | 3000 | Научный выпуск +20% |
 | cultural-practices | Нет | 2000 | Культурный выпуск +20% |
 | toxic-adaptation | Нет | 3000 | Основание на toxic после survey, без изменения типа/P/K |
+| sensor-calibration | scientific-method | 3000 | +200 к дальности установленного сканера |
 
 Engineering/ordnance/capital также открывают стратегическую дальность400/800/1500;
 начальная200. Н09 modifiers имеют явные selectors habitable/toxic.
@@ -53,12 +74,13 @@ ID уникальны, все текущие корпуса и семейств�
 Повторение одной capability в альтернативных узлах разрешено;
 дубликаты эффекта внутри узла и повтор начальной capability отвергаются.
 
-Исполняются четыре строгих effect kind:
+Строгая схема включает следующие эффекты:
 
 - `hull-unlock {hullId}`;
 - `component-unlock {component}`;
 - `variant-tier {tier:2..4}`.
 - `colony-effect {effectId}` — ссылка на исполнимый modifier rules snapshot.
+- `sensor-range {bonus}` — увеличивает дальность установленного scanner, но не выше стратегической дальности.
 
 Н09 подключает пять [колониальных handlers](CAMPAIGN_COLONY_TECHNOLOGIES.md).
 Это не активация библиотечных examples Н04: Conquest принимает только
@@ -149,7 +171,8 @@ AI направляет примерно20% P в науку до заверше�
 и own-view без скрытых данных сохранены.
 
 [YAML-пример](research-default.yaml), JSON и ResearchTreeSource принимают
-только tree6, зарегистрированные colony-effect IDs и достижимые дальность/адаптацию. Лимит256000 UTF-8 bytes; aliases/custom tags/duplicate keys
+только tree12, зарегистрированные effects и достижимые дальность/адаптацию/
+sensor-range. Лимит256000 UTF-8 bytes; aliases/custom tags/duplicate keys
 отвергаются. Импорт выбирает дерево новой партии, не заменяет действующую.
 Результат и ошибка только последнего запроса могут менять диалог.
 Новый запрос/cancel/shutdown/reentry инвалидируют прежнее чтение;
@@ -157,7 +180,7 @@ AI направляет примерно20% P в науку до заверше�
 
 ## Форматы и проверки
 
-Актуальны Conquest save12/rules9, rules snapshot7/rules7, tree6, baseline8.
+Актуальны Conquest save22/rules19, rules snapshot13/rules13 и дерево12.
 Д08 добавил стартовый корпус colonizer и эффекты стратегической дальности:
 engineering400/ordnance800/capital1500 при начальных200.
 Все snapshots автономны. Старые военные форматы явно отвергаются без

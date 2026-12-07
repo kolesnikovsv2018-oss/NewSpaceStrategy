@@ -90,8 +90,9 @@ function resolvePair(ships: CampaignShip[], operations: Record<string, Operation
     timedOut: remaining.size > 1,
     destroyed: ships.filter((_ship, index) => models[index].isDestroyed).map(ship => ship.id),
     survivors: models.flatMap((model, index) => model.isDestroyed ? [] : [{ id: ships[index].id,
-      operational: { hull: model.combatStats.currentHull, ammunition: model.getWeaponState().flatMap(weapon =>
-        weapon.ammo === null ? [] : [{ slotId: weapon.slotId, amount: weapon.ammo }]) } }]),
+      operational: { ...readOperationalState(operations[String(ships[index].id)], ships[index].design),
+        hull: model.combatStats.currentHull, ammunition: model.getWeaponState().flatMap(weapon =>
+          weapon.ammo === null ? [] : [{ slotId: weapon.slotId, amount: weapon.ammo }]) } }]),
     frames
   };
 }

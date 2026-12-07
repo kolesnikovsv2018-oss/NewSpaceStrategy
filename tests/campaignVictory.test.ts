@@ -151,7 +151,8 @@ it('transfers a captured archive without its owner research and pauses it when p
   ];
   state.operations = {
     '1': createOperationalState(fighter), '4': createOperationalState(fighter),
-    '2': { hull: 1, ammunition: [] }, '5': { hull: 1, ammunition: [] }
+    '2': { hull: 1, ammunition: [], logisticsStock: 0, logisticsUsedThisTurn: 0 },
+    '5': { hull: 1, ammunition: [], logisticsStock: 0, logisticsUsedThisTurn: 0 }
   };
   state = conquestSchema.parse(state);
   const captured = end(state, 'player-01');

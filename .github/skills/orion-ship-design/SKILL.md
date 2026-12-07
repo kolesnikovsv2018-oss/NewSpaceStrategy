@@ -5,9 +5,31 @@ description: 'Модель кораблей, оборудование, верф�
 
 # Orion: корабли и конструктор
 
+## Н19 — логистика кампанийного корабля
+
+`applied` открывает компонент logistics; его capacity/rate/range задаются
+установленными модулями. `OperationalState` хранит `logisticsStock` и
+`logisticsUsedThisTurn`, оба сверяются с проектом и сбрасываются только по
+правилу успешного собственного хода. Запас загружается платно на своей
+колонии; полевая передача только своим стоящим кораблям пополняет ограниченное
+стратегическое топливо в пределах stock/rate/range/ёмкости цели и общего
+`getFieldSupplyQuote`. Она не ремонтирует корпус и не меняет боезапас или
+тактическую энергию. Refit обязан сохранить вместимый остаток снабжения;
+проект без logistics не может хранить stock/turn usage.
+
+Н19 — исключительно campaign operations, не тактическая батарея/оружие.
+Сохранения: save22/rules19/tree12, без миграции прежних военных форматов.
+Целевые regressions — `tests/campaignSupply.test.ts`, `tests/conquestAi.test.ts`,
+`tests/conquestScene.test.ts`. Предыдущий прогон: полный suite 4105/86, strict
+typecheck и build180 прошли. Actual desktop browser принял оплаченный путь:
+logistics-проект/запас, конечная передача топлива и сохранение/повторная загрузка.
+На CSS390×844 проверены вкладка кораблей и route quote; это UI-smoke, не полный
+mobile paid-cycle/physical touch. См. [отчёт реализации](../../../reports/2026-12-06/05-n19-missions-supply.md)
+и [интегрированную приёмку](../../../reports/2026-12-06/06-n19-integrated-browser-acceptance.md).
+
 ## Conquest: исследования и проекты
 
-**Текущий Н14:** [контракт](../../../docs/CAMPAIGN_TRAVEL.md),
+**Базовый Н14 (расширен Н19):** [контракт](../../../docs/CAMPAIGN_TRAVEL.md),
 [приёмка19](../../../reports/2026-10-25/19-n14-strategic-travel.md).
 Д12: [находки20](../../../reports/2026-10-25/20-n14-ai-fuel-findings.md),
 [исправления21](../../../reports/2026-10-25/21-n14-ai-fuel-fixes.md).

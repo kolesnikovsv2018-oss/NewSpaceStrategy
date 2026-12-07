@@ -37,11 +37,17 @@ import { getColonyWorldType, getCompletedColonyEffects, isColonyEffect } from '.
 import { isWorldInRange, getTravelCapabilities, STRATEGIC_TRAVEL_POLICY } from './campaignTravel';
 import { createColonizerDesign } from './civilianPresets';
 import { environmentStateSchema, getEnvironmentType, type EnvironmentState } from './worldEnvironment';
+import { getSensorRangeBonus } from './campaignResearch';
 import { conquestControlSchema } from './campaignControl';
 import { castVictoryBallot, conquestVictorySchema, createConquestVictory, getInitialMilitaryTargets,
   isParticipantEliminated, resolveVictoryVotes, SCIENCE_VICTORY_MILESTONES,
   SCIENCE_VICTORY_PROJECT_COST, SCIENCE_VICTORY_PROJECT_DEADLINE, SCIENCE_VICTORY_PROJECT_PRODUCTION,
   startVictoryVote, victoryBallotSchema, type VictoryObjective } from './campaignVictory';
+import { ANOMALY_MISSION_COST, ANOMALY_MISSION_DURATION, MAX_CAMPAIGN_MISSION_ID,
+  anomalyMissionSchema, campaignMissionStateSchema, createAnomalyClaim,
+  scienceAnomalySchema,
+  createCampaignMissionState, createScienceAnomalies, hasClaimedAnomaly, type AnomalyRewardPolicy } from './campaignMissions';
+import { getFieldSupplyQuote, getLogisticsLoadQuote } from './campaignSupply';
 export { conquestVictorySchema } from './campaignVictory';
 export { conquestControlSchema, getConquestControllerKind, type ConquestControl } from './campaignControl';
 
@@ -104,6 +110,8 @@ export const conquestSchema = z.object({
   population: populationStateSchema,
   environment: environmentStateSchema,
   surveys: z.record(participantIdSchema, environmentStateSchema),
+  anomalies: z.array(scienceAnomalySchema).max(24),
+  missions: campaignMissionStateSchema,
   colonyOutput: conquestColonyOutputStateSchema,
   research: z.record(participantIdSchema, researchStateSchema),
   researchJournal: z.record(participantIdSchema,
@@ -131,6 +139,35 @@ export const conquestSchema = z.object({
   // Ровно участники кампании: никаких чужих или недостающих ключей в любом record.
   if (!sameKeys(state.surveys) || !sameKeys(state.research) || !sameKeys(state.researchJournal) ||
     !sameKeys(state.projects) || !sameKeys(state.colonyOutput.reserves)) { fail(); return; }
+  const anomalyIds = new Set(state.anomalies.map(anomaly => anomaly.id));
+  const anomalySystems = new Set(state.anomalies.map(anomaly => anomaly.systemId));
+  const missionIds = new Set(state.missions.active.map(mission => mission.id));
+  const claimedMissionIds = state.missions.claimedRewards.map(claim => claim.missionId);
+  const initialHomes = new Set(refs.map(participant => participant.homeSystemId));
+  const expectedAnomalies = createScienceAnomalies(getGalaxyDefinition(state.session.galaxy).systems
+    .filter(world => !initialHomes.has(world.id)).map(world => ({ id: world.id, ownerId: null })), state.seed);
+  if (anomalyIds.size !== state.anomalies.length || anomalySystems.size !== state.anomalies.length ||
+    JSON.stringify(state.anomalies) !== JSON.stringify(expectedAnomalies) ||
+    missionIds.size !== state.missions.active.length ||
+    state.missions.active.some((mission, index, active) => mission.id > state.missions.lastMissionId ||
+      index > 0 && active[index - 1].id >= mission.id ||
+      !participants.includes(mission.factionId) ||
+      !state.anomalies.some(anomaly => anomaly.id === mission.anomalyId) ||
+      hasClaimedAnomaly(state.missions, mission.anomalyId, mission.factionId, state.missions.rewardPolicy) ||
+      !state.session.ships.some(ship => ship.id === mission.shipId && ship.factionId === mission.factionId &&
+        ship.systemId === state.anomalies.find(anomaly => anomaly.id === mission.anomalyId)?.systemId && !ship.transit)) ||
+    new Set(state.missions.active.map(mission => mission.factionId)).size !== state.missions.active.length ||
+    new Set(state.missions.active.map(mission => `${mission.factionId}:${mission.anomalyId}`)).size !== state.missions.active.length ||
+    new Set(claimedMissionIds).size !== claimedMissionIds.length ||
+    state.missions.claimedRewards.some(claim => state.missions.active.some(mission => mission.id === claim.missionId)) ||
+    state.missions.claimedRewards.some(claim => !anomalyIds.has(claim.rewardId) ||
+      !participants.includes(claim.factionId) || claim.missionId > state.missions.lastMissionId ||
+      claim.completedTurn >= state.session.schedule.turn ||
+      claim.researchGranted > state.anomalies.find(anomaly => anomaly.id === claim.rewardId)!.researchReward) ||
+    new Set(state.missions.claimedRewards.map(claim => state.missions.rewardPolicy === 'global-first-claim'
+      ? claim.rewardId : `${claim.factionId}:${claim.rewardId}`)).size !== state.missions.claimedRewards.length) {
+    fail(); return;
+  }
   if (state.participants.length !== refs.length || state.participants.some((metadata, index) =>
     metadata.id !== participants[index] || metadata.name !== refs[index].name ||
     metadata.color !== getParticipantColor(index))) { fail(); return; }
@@ -267,6 +304,8 @@ export const conquestSchema = z.object({
 });
 export type Conquest = z.infer<typeof conquestSchema>;
 export type ConquestErrorCode = SessionErrorCode | ProjectErrorCode | FoundingErrorCode | 'CONTROLLER_FORBIDDEN' | 'CAMPAIGN_COMPLETED' | 'RULE_REJECTED' | 'COLONIZER_REQUIRED' |
+  'ANOMALY_NOT_FOUND' | 'ANOMALY_REWARD_CLAIMED' | 'MISSION_ACTIVE' | 'MISSION_NOT_FOUND' | 'MISSION_ID_LIMIT' |
+  'LOGISTICS_MODULE_REQUIRED' | 'LOGISTICS_STOCK_FULL' | 'LOGISTICS_NOT_AT_COLONY' | 'FIELD_SUPPLY_FAILED' |
   'SCIENCE_MILESTONES_REQUIRED' | 'SCIENCE_LAB_REQUIRED' | 'DIPLOMACY_VOTE_PENDING' | 'DIPLOMACY_VOTE_ID_LIMIT' |
   'DIPLOMACY_VOTE_HISTORY_LIMIT' | 'DIPLOMACY_VOTE_NO_TIME' |
   'DIPLOMACY_VOTE_INELIGIBLE' | 'DIPLOMACY_VOTE_NO_CONTACT' | 'DIPLOMACY_VOTE_NOT_FOUND' |
@@ -320,6 +359,15 @@ export const conquestCommandSchema = z.union([
   z.object({ ...fields, kind: z.literal('research'), technologyId: researchIdSchema }).strict(),
   z.object({ ...fields, kind: z.literal('pauseResearch') }).strict(),
   z.object({ ...fields, kind: z.enum(['repairShip', 'resupplyShip']), shipId: z.number().int().positive().max(MAX_TURN), systemId: systemIdSchema }).strict(),
+  z.object({ ...fields, kind: z.literal('startAnomalyMission'), systemId: systemIdSchema,
+    shipId: z.number().int().positive().max(MAX_TURN) }).strict(),
+  z.object({ ...fields, kind: z.literal('cancelAnomalyMission'),
+    missionId: z.number().int().positive().max(MAX_CAMPAIGN_MISSION_ID) }).strict(),
+  z.object({ ...fields, kind: z.literal('loadLogistics'), systemId: systemIdSchema,
+    shipId: z.number().int().positive().max(MAX_TURN) }).strict(),
+  z.object({ ...fields, kind: z.literal('fieldSupply'), systemId: systemIdSchema,
+    sourceShipId: z.number().int().positive().max(MAX_TURN),
+    targetShipId: z.number().int().positive().max(MAX_TURN) }).strict(),
   z.object({ ...fields, kind: z.literal('proposeDiplomacy'), recipient: participantIdSchema, offerKind: diplomacyProposalKindSchema,
     payload: diplomacyPayloadSchema.nullable().default(null) }).strict(),
   z.object({ ...fields, kind: z.literal('acceptDiplomacy'), counterpart: participantIdSchema,
@@ -406,7 +454,8 @@ class ConquestRuleError extends Error {
 
 /** Н17.2: `createConquest` создаёт казны, знания, исследования, каталоги и стартовые корабли для всех участников карты. */
 export function createConquest(control: unknown = { mode: 'local' }, tree: unknown = getDefaultResearchTree(), seed = 1,
-  map?: GalaxyMap, enabledVictoryGoals: readonly VictoryObjective[] = ['science', 'diplomacy', 'military']): Conquest {
+  map?: GalaxyMap, enabledVictoryGoals: readonly VictoryObjective[] = ['science', 'diplomacy', 'military'],
+  anomalyRewardPolicy: AnomalyRewardPolicy = 'per-participant'): Conquest {
   const session = createConquestSession(map), rules = createDefaultRulesSnapshot(), researchTree = researchTreeSchema.parse(tree);
   const participants = getCampaignParticipants(session.galaxy);
   const population = createPopulation(session.galaxy, rules.population);
@@ -414,6 +463,7 @@ export function createConquest(control: unknown = { mode: 'local' }, tree: unkno
   const environment: EnvironmentState = Object.fromEntries(getGalaxyDefinition(session.galaxy).systems.map(world => [
     world.id, snapshot ? snapshot.worlds.find(item => item.id === world.id)!.type : world.habitable ? 'habitable' : 'barren'
   ]));
+  const anomalies = createScienceAnomalies(session.galaxy.systems.map(world => ({ id: world.id, ownerId: world.ownerId })), seed);
   const surveys: Record<string, EnvironmentState> = Object.fromEntries(participants.map(p => [p.id, {}]));
   for (const world of session.galaxy.systems) if (world.ownerId) surveys[world.ownerId][world.id] = environment[world.id];
   const operations: Record<string, ReturnType<typeof createOperationalState>> = {};
@@ -430,7 +480,8 @@ export function createConquest(control: unknown = { mode: 'local' }, tree: unkno
     getInitialMilitaryTargets(session.galaxy), enabledVictoryGoals), control,
     encounterPolicy: 'conquest-encounters-v2', battlePolicy: 'campaign-v2', tacticalRules: 'design-combat-v1',
     participants: participants.map((participant, index) => ({ id: participant.id, name: participant.name, color: getParticipantColor(index) })),
-    session, rules, population, environment, surveys,
+    session, rules, population, environment, surveys, anomalies,
+    missions: createCampaignMissionState(anomalyRewardPolicy),
     colonyOutput: createConquestColonyOutputState(session.galaxy, population, participants.map(p => p.id)),
     projects: createConquestProjects(participants.map(p => p.id)), researchTree,
     research: Object.fromEntries(participants.map(p => [p.id, createResearchState()])),
@@ -472,14 +523,17 @@ export function getConquestOutcome(state: Conquest): ConquestOutcome {
 
 export function visibleConquestSystems(state: Conquest, faction: ParticipantId): Set<SystemId> {
   const visible = new Set(state.session.galaxy.systems.filter(system => system.ownerId === faction).map(system => system.id));
+  const sensorBonus = getSensorRangeBonus(state.research[faction], state.researchTree);
+  const strategicRange = getStrategicRange(state.research[faction], state.researchTree, state.rules);
+  const worlds = getGalaxyDefinition(state.session.galaxy).systems;
   for (const ship of state.session.ships) {
     if (ship.factionId !== faction || ship.transit) continue;
     visible.add(ship.systemId);
-    if (ship.design.slots.some(slot => slot.component?.kind === 'scanner' && slot.component.range > 0 && slot.component.accuracy > 0)) {
-      for (const system of getGalaxyDefinition(state.session.galaxy).systems) {
-        if (isWorldInRange(getGalaxyDefinition(state.session.galaxy).systems, ship.systemId, system.id,
-          getStrategicRange(state.research[faction], state.researchTree, state.rules))) visible.add(system.id);
-      }
+    const scanRange = Math.max(0, ...ship.design.slots.flatMap(slot => slot.component?.kind === 'scanner' &&
+      slot.component.range > 0 && slot.component.accuracy > 0
+      ? [Math.min(strategicRange, slot.component.range + sensorBonus)] : []));
+    if (scanRange > 0) for (const system of worlds) {
+      if (isWorldInRange(worlds, ship.systemId, system.id, scanRange)) visible.add(system.id);
     }
   }
   return visible;
@@ -598,6 +652,14 @@ export function getConquestView(input: unknown, faction: ParticipantId) {
     knownHabitableSystems: Object.entries(environmentKnowledge).filter(([, type]) => type !== 'barren').map(([id]) => id),
     environmentKnowledge,
     surveyCost: { ...state.rules.planetology.surveyCost },
+    anomalies: state.anomalies.filter(anomaly => visible.has(anomaly.systemId)).map(anomaly => ({
+      ...anomaly,
+      claimed: hasClaimedAnomaly(state.missions, anomaly.id, side, state.missions.rewardPolicy),
+      activeMissionId: state.missions.active.find(mission =>
+        mission.factionId === side && mission.anomalyId === anomaly.id)?.id ?? null
+    })),
+    missions: { rewardPolicy: state.missions.rewardPolicy,
+      active: structuredClone(state.missions.active.filter(mission => mission.factionId === side)) },
     projects: structuredClone(state.projects[side].items), researchTree: state.researchTree, research: state.research[side],
     colonyTechnologyEffects: state.rules.effects, buildings: state.rules.buildings,
     researchJournal: Object.entries(state.researchJournal[side]).map(([technologyId, turn]) => ({
@@ -712,6 +774,7 @@ function settleEncounters(state: Conquest, turn: number): BattleFrame[] | undefi
           winner: pair.winner, timedOut: pair.timedOut, participants: pair.participants, destroyed: pair.destroyed });
         state.battles = state.battles.slice(-12);
       }
+
       state.session.ships = state.session.ships.filter(ship => !result.destroyed.includes(ship.id));
       for (const id of result.destroyed) delete state.operations[String(id)];
       for (const survivor of result.survivors) state.operations[String(survivor.id)] = survivor.operational;
@@ -748,6 +811,36 @@ function settleEncounters(state: Conquest, turn: number): BattleFrame[] | undefi
     }
   }
   return frames;
+}
+
+function advanceAnomalyMissions(state: Conquest, faction: ParticipantId, turn: number, researchCap: number): void {
+  for (const ship of state.session.ships.filter(item => item.factionId === faction)) {
+    state.operations[String(ship.id)].logisticsUsedThisTurn = 0;
+  }
+  const retained = state.missions.active.filter(mission => mission.factionId !== faction &&
+    state.session.ships.some(ship => ship.id === mission.shipId && ship.systemId ===
+      state.anomalies.find(anomaly => anomaly.id === mission.anomalyId)?.systemId && !ship.transit));
+  for (const mission of state.missions.active.filter(item => item.factionId === faction)) {
+    const ship = state.session.ships.find(item => item.id === mission.shipId);
+    const anomaly = state.anomalies.find(item => item.id === mission.anomalyId);
+    if (!ship || ship.transit || ship.systemId !== anomaly?.systemId) continue;
+    if (state.session.ships.some(item => item.factionId !== faction && !item.transit &&
+      item.systemId === anomaly.systemId)) {
+      retained.push(mission);
+      continue;
+    }
+    mission.progress += 1;
+    if (mission.progress < ANOMALY_MISSION_DURATION) {
+      retained.push(mission);
+      continue;
+    }
+    if (hasClaimedAnomaly(state.missions, anomaly.id, faction, state.missions.rewardPolicy)) continue;
+    const reserve = state.colonyOutput.reserves[faction].research;
+    const researchGranted = Math.min(anomaly.researchReward, Math.max(0, researchCap - reserve));
+    state.colonyOutput.reserves[faction].research += researchGranted;
+    state.missions.claimedRewards.push(createAnomalyClaim(anomaly.id, faction, mission.id, turn, researchGranted));
+  }
+  state.missions.active = retained.sort((left, right) => left.id - right.id);
 }
 
 function runColonyProductionCommand(state: Conquest,
@@ -837,11 +930,17 @@ export function executeConquestAction(input: unknown, payload: unknown, automate
     let turnReceipt: ConquestTurnReceipt | undefined;
     if (command.kind === 'sendShip' || command.kind === 'createFleet') {
       const ids = command.kind === 'sendShip' ? [command.shipId] : command.shipIds;
+      if (state.missions.active.some(mission => ids.includes(mission.shipId))) {
+        throw new ConquestRuleError('Сначала завершите или отмените научную экспедицию', 'MISSION_ACTIVE');
+      }
       if (state.colonyOutput.projects.some(project => project.kind === 'refit' && ids.includes(project.shipId))) {
         throw new ConquestRuleError('Корабль зарезервирован для переоснащения');
       }
     }
     if (command.kind === 'startRefit') {
+      if (state.missions.active.some(mission => mission.shipId === command.shipId)) {
+        throw new ConquestRuleError('Корабль занят научной экспедицией', 'MISSION_ACTIVE');
+      }
       if (state.session.galaxy.systems.find(world => world.id === command.systemId)?.ownerId !== faction) {
         throw new ConquestRuleError('Переоснащение только в своей колонии', 'NOT_OWN_COLONY');
       }
@@ -983,6 +1082,72 @@ export function executeConquestAction(input: unknown, payload: unknown, automate
       if (!Object.prototype.hasOwnProperty.call(research.progress, node.id)) research.progress[node.id] = 0;
     } else if (command.kind === 'pauseResearch') {
       state.research[faction].activeId = null;
+    } else if (command.kind === 'startAnomalyMission') {
+      if (!visibleConquestSystems(state, faction).has(command.systemId)) {
+        throw new ConquestRuleError('Аномалия вне текущего наблюдения', 'OUT_OF_REACH');
+      }
+      const anomaly = state.anomalies.find(item => item.systemId === command.systemId);
+      if (!anomaly) throw new ConquestRuleError('В системе нет обнаруженной научной аномалии', 'ANOMALY_NOT_FOUND');
+      if (hasClaimedAnomaly(state.missions, anomaly.id, faction, state.missions.rewardPolicy)) {
+        throw new ConquestRuleError('Награда за эту аномалию уже получена', 'ANOMALY_REWARD_CLAIMED');
+      }
+      if (state.missions.active.some(mission => mission.factionId === faction)) {
+        throw new ConquestRuleError('У стороны уже есть активная научная экспедиция', 'MISSION_ACTIVE');
+      }
+      const ship = state.session.ships.find(item => item.id === command.shipId && item.factionId === faction);
+      if (!ship || ship.transit || ship.systemId !== command.systemId) {
+        throw new ConquestRuleError('Нужен собственный стоящий корабль в системе аномалии', 'SHIP_NOT_FOUND');
+      }
+      if (state.missions.lastMissionId >= MAX_CAMPAIGN_MISSION_ID) {
+        throw new ConquestRuleError('Исчерпан предел ID научных экспедиций', 'MISSION_ID_LIMIT');
+      }
+      debit(state, faction, ANOMALY_MISSION_COST.credits, ANOMALY_MISSION_COST.minerals, 'INSUFFICIENT_RESOURCES');
+      state.missions.active.push(anomalyMissionSchema.parse({
+        id: ++state.missions.lastMissionId, factionId: faction, kind: 'anomaly-survey',
+        anomalyId: anomaly.id, shipId: ship.id, progress: 0
+      }));
+    } else if (command.kind === 'cancelAnomalyMission') {
+      const mission = state.missions.active.find(item => item.id === command.missionId && item.factionId === faction);
+      if (!mission) throw new ConquestRuleError('Своя активная экспедиция не найдена', 'MISSION_NOT_FOUND');
+      state.missions.active = state.missions.active.filter(item => item.id !== mission.id);
+    } else if (command.kind === 'loadLogistics') {
+      const ship = state.session.ships.find(item => item.id === command.shipId && item.factionId === faction &&
+        item.systemId === command.systemId);
+      if (!ship) throw new ConquestRuleError('Свой корабль не найден в выбранной системе', 'SHIP_NOT_FOUND');
+      const operation = state.operations[String(ship.id)];
+      const atOwnColony = state.session.galaxy.systems.find(world => world.id === command.systemId)?.ownerId === faction;
+      const quote = getLogisticsLoadQuote(ship, operation, atOwnColony);
+      if (!quote.ok) {
+        if (quote.reason === 'NO_LOGISTICS_MODULE') throw new ConquestRuleError('На корабле нет логистического модуля', 'LOGISTICS_MODULE_REQUIRED');
+        if (quote.reason === 'STOCK_FULL') throw new ConquestRuleError('Запас снабжения уже заполнен', 'LOGISTICS_STOCK_FULL');
+        if (quote.reason === 'NOT_AT_OWN_COLONY') throw new ConquestRuleError('Заправка снабжения доступна только в своей колонии', 'LOGISTICS_NOT_AT_COLONY');
+        throw new ConquestRuleError('Нельзя пополнить запас корабля в пути', 'SHIP_IN_TRANSIT');
+      }
+      debit(state, faction, quote.cost.credits, quote.cost.minerals, 'INSUFFICIENT_RESOURCES');
+      operation.logisticsStock = quote.stockAfter;
+    } else if (command.kind === 'fieldSupply') {
+      const source = state.session.ships.find(item => item.id === command.sourceShipId &&
+        item.factionId === faction && item.systemId === command.systemId);
+      const target = state.session.ships.find(item => item.id === command.targetShipId);
+      if (!source || !target) throw new ConquestRuleError('Корабль-источник или получатель не найден', 'FIELD_SUPPLY_FAILED');
+      const quote = getFieldSupplyQuote(source, state.operations[String(source.id)], target,
+        getGalaxyDefinition(state.session.galaxy).systems);
+      if (!quote.ok) {
+        const messages = {
+          NO_LOGISTICS_MODULE: 'На корабле-источнике нет логистического модуля',
+          SAME_SHIP: 'Нельзя передать снабжение самому себе',
+          DIFFERENT_FACTION: 'Полевое снабжение доступно только своим кораблям',
+          IN_TRANSIT: 'Снабжение недоступно кораблям в пути',
+          OUT_OF_RANGE: 'Корабль-получатель вне радиуса снабжения',
+          NO_STOCK: 'В запасе источника нет топлива',
+          RATE_EXHAUSTED: 'Лимит передачи на этот ход исчерпан',
+          TARGET_FULL: 'У корабля-получателя нет свободной ёмкости топлива'
+        } as const;
+        throw new ConquestRuleError(messages[quote.reason], 'FIELD_SUPPLY_FAILED');
+      }
+      state.operations[String(source.id)].logisticsStock = quote.stockAfter;
+      state.operations[String(source.id)].logisticsUsedThisTurn += quote.amount;
+      target.fuel = quote.targetFuelAfter;
     } else if (command.kind === 'repairShip' || command.kind === 'resupplyShip') {
       const ship = state.session.ships.find(item => item.id === command.shipId && item.systemId === command.systemId && item.factionId === faction);
       if (!ship || ship.transit) throw new ConquestRuleError('Нет своего стоящего корабля');
@@ -1017,6 +1182,9 @@ export function executeConquestAction(input: unknown, payload: unknown, automate
       const system = state.session.galaxy.systems.find(item => item.id === command.systemId)!;
       if (command.kind === 'colonize') {
         if (!('shipId' in command)) throw new ConquestRuleError('Выберите колонизатор', 'INVALID_COMMAND');
+        if (state.missions.active.some(mission => mission.shipId === command.shipId)) {
+          throw new ConquestRuleError('Корабль занят научной экспедицией', 'MISSION_ACTIVE');
+        }
         const availability = colonizationAvailability(state, faction, system.id, visibleConquestSystems(state, faction), command.shipId);
         if (!availability.ok) throw new ConquestRuleError(availability.message, availability.code);
         const founding = foundColony(state, faction, system.id);
@@ -1190,6 +1358,7 @@ export function executeConquestAction(input: unknown, payload: unknown, automate
         state.session.treasuries[faction].minerals += miningMinerals;
         treasurySchema.parse(state.session.treasuries[faction]);
         frames = settleEncounters(state, command.expectedTurn);
+        advanceAnomalyMissions(state, faction, command.expectedTurn, output.forecast.reserves.research.cap);
         // Единая точка дипломатического раунда: endTurn последнего участника круга расписания.
         for (let round = roundBefore; round < state.session.schedule.round; round++) advanceMultiDiplomacyRound(state.diplomacy);
         resolveVictoryVotes(state.victory, state.session.schedule.turn,

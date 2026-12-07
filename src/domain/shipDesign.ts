@@ -31,24 +31,30 @@ export const serviceComponentSchema = z.discriminatedUnion('kind', [
   z.object({ ...componentIdentity, tacticalVariant: z.literal('standard'), kind: z.literal('mining'), miningSpeed: nonnegative, efficiency: ratio }).strict(),
   z.object({ ...componentIdentity, tacticalVariant: z.literal('standard'), kind: z.literal('repair'), repairRate: nonnegative }).strict(),
   z.object({ ...componentIdentity, tacticalVariant: z.literal('standard'), kind: z.literal('scanner'), range: nonnegative, accuracy: ratio }).strict(),
-  z.object({ ...componentIdentity, tacticalVariant: z.literal('standard'), kind: z.literal('cargoExpansion'), bonusCapacity: nonnegative }).strict()
+  z.object({ ...componentIdentity, tacticalVariant: z.literal('standard'), kind: z.literal('cargoExpansion'), bonusCapacity: nonnegative }).strict(),
+  z.object({ ...componentIdentity, tacticalVariant: z.literal('standard'), kind: z.literal('logistics'),
+    stockCapacity: z.number().int().min(1).max(4), transferRate: z.number().int().min(1).max(4),
+    range: z.number().finite().min(1).max(1500) }).strict()
 ]);
 export const componentSchema = z.discriminatedUnion('kind', [
   ...baseComponentSchema.options, ...serviceComponentSchema.options
 ]);
 export type ServiceDefinition = z.infer<typeof serviceComponentSchema>;
 export function isServiceComponent(component: ComponentDefinition): component is ServiceDefinition {
-  return component.kind === 'mining' || component.kind === 'repair' || component.kind === 'scanner' || component.kind === 'cargoExpansion';
+  return component.kind === 'mining' || component.kind === 'repair' || component.kind === 'scanner' ||
+    component.kind === 'cargoExpansion' || component.kind === 'logistics';
 }
 export function componentStatus(component: ComponentDefinition): string {
   if (component.kind === 'cargoExpansion') return 'Расширение объёма действует; предел массы корпуса прежний';
+  if (component.kind === 'logistics') return `Полевое снабжение: ${component.stockCapacity} ед. запаса, ${component.transferRate} ед./ход, дальность ${component.range}`;
   return isServiceComponent(component) ? 'В испытании действия ещё не исполняются; действуют в военной кампании' : '';
 }
 
 export type ComponentDefinition = z.infer<typeof componentSchema>;
 export type ComponentKind = ComponentDefinition['kind'];
 export const EQUIPMENT_VOLUMES: Readonly<Record<ComponentKind, number>> = Object.freeze({
-  beam: 20, projectile: 30, engine: 35, shield: 25, armor: 20, mining: 30, repair: 20, scanner: 15, cargoExpansion: 20
+  beam: 20, projectile: 30, engine: 35, shield: 25, armor: 20, mining: 30, repair: 20, scanner: 15,
+  cargoExpansion: 20, logistics: 30
 });
 export type SlotSize = 'small' | 'medium' | 'large' | 'capital';
 export const hullIdSchema = z.enum(['fighter', 'corvette', 'frigate', 'destroyer', 'cruiser', 'battleship', 'colonizer']);
@@ -125,7 +131,7 @@ export function acceptsComponent(point: Hardpoint, component: ComponentDefinitio
 
 export const COMPONENT_NAMES: Record<ComponentKind, string> = {
   beam: 'Лазер', projectile: 'Пушка', engine: 'Двигатель', shield: 'Щит', armor: 'Броня',
-  mining: 'Добыча', repair: 'Ремонт', scanner: 'Сканер', cargoExpansion: 'Трюм+'
+  mining: 'Добыча', repair: 'Ремонт', scanner: 'Сканер', cargoExpansion: 'Трюм+', logistics: 'Снабжение'
 };
 let sequence = 0;
 export const newId = (prefix: string): string => `${prefix}_${Date.now()}_${++sequence}`;
@@ -144,6 +150,7 @@ export function createComponentWithId(kind: ComponentKind, id: string): Componen
     case 'repair': return { ...identity, kind, repairRate: 5 };
     case 'scanner': return { ...identity, kind, range: 200, accuracy: 0.85 };
     case 'cargoExpansion': return { ...identity, kind, bonusCapacity: 50 };
+    case 'logistics': return { ...identity, kind, stockCapacity: 4, transferRate: 1, range: 400 };
   }
 }
 
@@ -252,6 +259,10 @@ function componentRatings(component: EffectiveComponent) {
     case 'cargoExpansion':
       mass = 5 + component.bonusCapacity * 0.3;
       cost = 250 + component.bonusCapacity * 15;
+      break;
+    case 'logistics':
+      mass = 20 + component.stockCapacity * 4 + component.transferRate * 2;
+      cost = 1200 + component.stockCapacity * 400 + component.transferRate * 500 + component.range * 2;
       break;
   }
   return { mass, cost: Math.round(cost), power, energyPerShot };

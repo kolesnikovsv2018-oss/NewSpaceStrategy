@@ -34,6 +34,11 @@ const parameters: Record<ComponentKind, Parameter[]> = {
     { key: 'accuracy', label: 'Точность', step: 0.05, min: 0, max: 1 }
   ],
   cargoExpansion: [{ key: 'bonusCapacity', label: 'Доп. объём, м³', step: 10, min: 0, max: 100000 }],
+  logistics: [
+    { key: 'stockCapacity', label: 'Запас, тыс. ед.', step: 1, min: 1, max: 4, integer: true },
+    { key: 'transferRate', label: 'Передача/ход, тыс. ед.', step: 1, min: 1, max: 4, integer: true },
+    { key: 'range', label: 'Радиус снабжения, гал. ед.', step: 50, min: 1, max: 1500 }
+  ],
   armor: [
     { key: 'armorPoints', label: 'Броня', step: 25, min: 0, max: 100000 },
     { key: 'beamResistance', label: 'Защита от лучей', step: 0.05, min: 0, max: 1 },

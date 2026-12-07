@@ -6,13 +6,15 @@ import { getDefaultResearchTree, getResearchAccess, isCampaignDesignAvailable, d
 import { getColonyProductionQuote, getColonyProjectRefund, type Workforce } from '../domain/campaignOutput';
 import { getTravelCapabilities, getFleetTravelQuotes, getStrategicRefuelQuote, formatStrategicFuel, getWorldDistance } from '../domain/campaignTravel';
 import { getFleetTransit } from '../domain/campaignFleets';
-import { getRepairQuote, getAmmunitionQuote, getRefitQuote } from '../domain/campaignOperations';
+import { getRepairQuote, getAmmunitionQuote, getRefitQuote, getLogisticsCapabilities } from '../domain/campaignOperations';
 import { HULLS, type ShipDesign } from '../domain/shipDesign';
 import { createColonizerDesign } from '../domain/civilianPresets';
 import type { BattleFrame } from '../domain/conquestBattle';
 import { getCampaignParticipants, type ParticipantId, type SystemId } from '../domain/campaign';
 import { getActiveParticipant } from '../domain/campaignSchedule';
 import { getConquestAiTurnSegment } from '../domain/campaignControl';
+import { ANOMALY_MISSION_COST, type AnomalyRewardPolicy } from '../domain/campaignMissions';
+import { getFieldSupplyQuote, getLogisticsLoadQuote } from '../domain/campaignSupply';
 import { MAX_GALAXY_WORLDS, MIN_PARTICIPANTS, MAX_PARTICIPANTS } from '../domain/galaxyMap';
 import type { DiplomacyProposal } from '../domain/campaignDiplomacy';
 import { generateBrowserGalaxy, createGalaxySeed } from '../utils/BrowserGalaxyGenerator';
@@ -25,7 +27,7 @@ import { openShipyardModal, closeShipyardModal, isShipyardModalOpen } from '../u
 import { CampaignProjectPanel } from '../ui/CampaignProjectPanel';
 import { GalaxyMapWidget, type GalaxyMapState } from '../ui/GalaxyMapWidget';
 
-type Tab = 'research' | 'production' | 'fleet' | 'battles' | 'diplomacy' | 'victory';
+type Tab = 'research' | 'production' | 'fleet' | 'missions' | 'battles' | 'diplomacy' | 'victory';
 function productionTiming(view: ConquestView, systemId: SystemId): string {
   const forecast = view.colonyOutput.forecast.production.find(row => row.systemId === systemId);
   if (!forecast?.orderId) return 'нет заказа';
@@ -380,6 +382,7 @@ export class ConquestScene extends Phaser.Scene {
     let worldCount = 40;
     let participantCount = MIN_PARTICIPANTS;
     let enabledGoals: VictoryObjective[] = ['science', 'diplomacy', 'military'];
+    let rewardPolicy: AnomalyRewardPolicy = 'per-participant';
     let busy = false;
     const countLabel = text(this, content, 80, 135, `Миров: ${worldCount}`, 18).setName('conquest-world-count');
     const adjustCount = (delta: number) => {
@@ -402,7 +405,7 @@ export class ConquestScene extends Phaser.Scene {
     };
     button(this, content, 180, 216, '−', () => adjustParticipants(-1), 'conquest-participants-minus', 50);
     button(this, content, 240, 216, '+', () => adjustParticipants(1), 'conquest-participants-plus', 50);
-    const notice = text(this, content, 0, 448, '', 14, '#ffbb88').setWordWrapWidth(layout.width).setName('conquest-generation-error');
+    const notice = text(this, content, 0, 686, '', 14, '#ffbb88').setWordWrapWidth(layout.width).setName('conquest-generation-error');
     button(this, content, 0, 248, 'Дерево YAML / JSON', () => {
       if (busy || this.dialogToken !== token) return;
       this.importRequest = undefined;
@@ -446,6 +449,14 @@ export class ConquestScene extends Phaser.Scene {
       goalButtons.set(goal, item);
     }
     refreshGoals();
+    const rewardPolicyButton = button(this, content, 0, 448, '', () => {
+      if (busy || this.dialogToken !== token) return;
+      rewardPolicy = rewardPolicy === 'per-participant' ? 'global-first-claim' : 'per-participant';
+      rewardPolicyButton.setText(rewardPolicy === 'per-participant'
+        ? 'Аномалии: награда каждому участнику (рекомендуется)'
+        : 'Аномалии: награда только первому исследователю');
+    }, 'conquest-anomaly-reward-policy', layout.width);
+    rewardPolicyButton.setText('Аномалии: награда каждому участнику (рекомендуется)');
     const begin = async (ai: boolean) => {
       if (busy || this.disposed || this.state !== source || this.dialogToken !== token || !isShipyardModalOpen(this)) return;
       if (this.importRequest) { notice.setText('Дождитесь завершения импорта дерева.'); return; }
@@ -455,7 +466,7 @@ export class ConquestScene extends Phaser.Scene {
         const generated = generateBrowserGalaxy(worldCount, seed, participantCount);
         if (!generated.ok) { notice.setText(generated.message); return; }
         const candidate = createConquest(ai ? { mode: 'campaign', human: generated.map.participants[0].id, aiPolicy: 'conquest-v1' } : { mode: 'local' },
-          tree, seed, generated.map, enabledGoals);
+          tree, seed, generated.map, enabledGoals, rewardPolicy);
         const saving = this.mapRepository.save(generated.map);
         const saved = saving instanceof Promise ? await saving : saving;
         if (this.disposed || this.state !== source || this.dialogToken !== token || !isShipyardModalOpen(this)) return;
@@ -467,10 +478,10 @@ export class ConquestScene extends Phaser.Scene {
         }
       } finally { busy = false; }
     };
-    button(this, content, 0, 478, 'Локальная партия', () => { void begin(false); }, 'conquest-new-local', layout.width);
-    button(this, content, 0, 530, 'Против компьютера', () => { void begin(true); }, 'conquest-new-ai', layout.width);
-    button(this, content, 0, 582, 'Отмена · ESC', () => modal.close(), 'conquest-new-cancel', layout.width);
-    text(this, content, 0, 632, 'Карта записывается до старта. Отмена не создаёт партию.', 14).setWordWrapWidth(layout.width);
+    button(this, content, 0, 500, 'Локальная партия', () => { void begin(false); }, 'conquest-new-local', layout.width);
+    button(this, content, 0, 552, 'Против компьютера', () => { void begin(true); }, 'conquest-new-ai', layout.width);
+    button(this, content, 0, 604, 'Отмена · ESC', () => modal.close(), 'conquest-new-cancel', layout.width);
+    text(this, content, 0, 656, 'Карта записывается до старта. Отмена не создаёт партию.', 14).setWordWrapWidth(layout.width);
   }
 
   private shorten(value: string, maximum = 45): string { return value.length > maximum ? `${value.slice(0, maximum - 1)}…` : value; }
@@ -566,15 +577,16 @@ export class ConquestScene extends Phaser.Scene {
       () => this.root === root && !this.projectPanel && !isShipyardModalOpen(this));
     this.control(370, 136, 'Развернуть карту', () => this.openMap(), 'conquest-open-map', true, 190);
     const tabs: [Tab, string][] = [['research', 'Исследования'], ['production', 'Производство'], ['fleet', 'Корабли и группы'],
-      ['battles', 'Бои'], ['diplomacy', 'Дипломатия'], ['victory', 'Победа']];
-    tabs.forEach(([tab, label], index) => this.control(24 + index * 169, 340, label, () => {
+      ['missions', 'Экспедиции'], ['battles', 'Бои'], ['diplomacy', 'Дипломатия'], ['victory', 'Победа']];
+    tabs.forEach(([tab, label], index) => this.control(24 + index * 140, 340, label, () => {
       this.tab = tab; this.narrowSection = tab; this.page = 0;
       this.render();
-    }, `conquest-tab-${tab}`, true, index === 5 ? 145 : 161));
+    }, `conquest-tab-${tab}`, true, 134));
     this.control(1020, 340, 'Проекты кораблей', () => this.openProjectEditor(), 'conquest-projects', true, 220);
     if (this.tab === 'research') this.renderResearch(view, manual);
     if (this.tab === 'production') this.renderProduction(view, manual);
     if (this.tab === 'fleet') this.renderFleet(view, manual);
+    if (this.tab === 'missions') this.renderMissions(view, manual);
     if (this.tab === 'battles') this.renderBattles(view);
     if (this.tab === 'diplomacy') this.renderDiplomacy(view);
     if (this.tab === 'victory') this.renderVictory(view, manual);
@@ -719,7 +731,9 @@ export class ConquestScene extends Phaser.Scene {
         this.render();
       }, `conquest-ship-${ship.id}`, true, 325);
       text(this, this.root!, 370, ypos, `HP ${Math.ceil(operation.hull)} · бак ${formatStrategicFuel(ship.fuel)}/${formatStrategicFuel(getTravelCapabilities(ship.design.strategicEquipment).fuelCapacity)}`, 14);
-      text(this, this.root!, 370, ypos + 19, ship.transit ? `→ ${ship.transit.destinationId} · ${ship.transit.remainingTurns} своих ходов` : `Боезапас: ${operation.ammunition.map(item => item.amount).join(', ') || '—'}`, 12);
+      const logistics = getLogisticsCapabilities(ship.design);
+      text(this, this.root!, 370, ypos + 19, ship.transit ? `→ ${ship.transit.destinationId} · ${ship.transit.remainingTurns} своих ходов` :
+        `Боезапас: ${operation.ammunition.map(item => item.amount).join(', ') || '—'} · запас ${formatStrategicFuel(operation.logisticsStock)}/${formatStrategicFuel(logistics.stockCapacity)}`, 12);
     });
     const ship = ships.find(item => item.id === this.selectedShips[0]);
     const groups = view.fleets.filter(fleet => fleet.systemId === this.selected);
@@ -748,8 +762,55 @@ export class ConquestScene extends Phaser.Scene {
       });
     }, 'conquest-select-fleet', groups.length > 0, 180);
     this.control(1035, 578, 'Расформировать', () => group && this.command({ kind: 'disbandFleet', fleetId: group.id, systemId: this.selected }), 'conquest-disband', manual && !!group && !groupTransit, 180);
-    text(this, this.root!, 655, 638, 'Цены: кр./мин. · расход 0.005 топлива/гал. ед.', 14);
+    const supplyTargets = ship ? this.fieldSupplyOptions(view, ship) : [];
+    const loadQuote = ship && getLogisticsLoadQuote(ship, view.operations[String(ship.id)],
+      view.galaxy.systems.some(system => system.id === ship.systemId && system.visibility === 'explored' &&
+        system.ownerId === this.observer));
+    this.control(655, 624, loadQuote?.ok
+      ? `Загрузить ${formatStrategicFuel(loadQuote.amount)} · ${loadQuote.cost.credits}/${loadQuote.cost.minerals}`
+      : 'Загрузить снабжение',
+      () => ship && this.command({ kind: 'loadLogistics', systemId: ship.systemId, shipId: ship.id }),
+      'conquest-load-logistics', manual && !!loadQuote?.ok, 180);
+    this.control(845, 624, supplyTargets.length ? `Передать снабжение · ${supplyTargets.length}` : 'Передать снабжение',
+      () => ship && this.chooseFieldSupplyTarget(view, ship), 'conquest-field-supply',
+      manual && !!ship && !ship.transit && supplyTargets.length > 0, 180);
+    if (ship) {
+      const logistics = getLogisticsCapabilities(ship.design);
+      const line = text(this, this.root!, 655, 552,
+        logistics.stockCapacity ? `Передача ${formatStrategicFuel(logistics.transferRate)}/ход · дальность ${logistics.range}` :
+          'Для полевого снабжения нужен модуль логистики', 12);
+      line.setWordWrapWidth(560);
+    }
     this.pager(ships.length, 4);
+  }
+
+  private renderMissions(view: ConquestView, manual: boolean): void {
+    this.normalizePage(view.anomalies.length, 1);
+    const anomaly = view.anomalies[this.page];
+    text(this, this.root!, 24, 385, `Научные аномалии · ${view.missions.rewardPolicy === 'per-participant'
+      ? 'награда каждому участнику' : 'награда первому исследователю'}`, 17);
+    const mission = anomaly && view.missions.active.find(item => item.anomalyId === anomaly.id);
+    if (!anomaly) {
+      text(this, this.root!, 24, 438, 'Нет обнаруженных аномалий. Они появляются только в текущем наблюдении.', 15);
+    } else {
+      const world = view.galaxy.systems.find(system => system.id === anomaly.systemId);
+      text(this, this.root!, 24, 430, `${anomaly.id} · ${world?.name ?? anomaly.systemId} · награда ${anomaly.researchReward} науки`, 15);
+      const enemyPresent = view.enemies.some(enemy => enemy.systemId === anomaly.systemId);
+      text(this, this.root!, 24, 462, anomaly.claimed ? 'Награда уже получена по выбранной политике' :
+        mission ? `Экспедиция #${mission.id} · ${mission.progress}/2 собственных ходов${enemyPresent ? ' · пауза: противник в системе' : ''}` :
+          `Стоимость запуска ${ANOMALY_MISSION_COST.credits} кр. / ${ANOMALY_MISSION_COST.minerals} мин. · срок 2 собственных хода`, 14);
+      const stationed = view.ships.filter(ship => ship.systemId === anomaly.systemId && !ship.transit);
+      this.control(24, 508, mission ? 'Отменить экспедицию' : 'Назначить корабль',
+        () => mission ? this.command({ kind: 'cancelAnomalyMission', missionId: mission.id }) :
+          this.chooseAnomalyShip(view, anomaly), 'conquest-anomaly-mission',
+        manual && (mission !== undefined || !anomaly.claimed && !view.missions.active.length &&
+          stationed.length > 0 &&
+          view.treasury.credits >= ANOMALY_MISSION_COST.credits &&
+          view.treasury.minerals >= ANOMALY_MISSION_COST.minerals), 260);
+    }
+    text(this, this.root!, 24, 570, 'Миссия фиксирует награду при создании партии. Прогресс идёт только на своём ходу; бой приостанавливает исследование.', 14)
+      .setWordWrapWidth(900);
+    this.pager(view.anomalies.length, 1);
   }
 
   private renderBattles(view: ConquestView): void {
@@ -1267,7 +1328,7 @@ export class ConquestScene extends Phaser.Scene {
     this.control(12 + topThird + 4, 72, 'Справка', () => this.help(), 'conquest-help', true, topThird);
     this.control(12 + 2 * (topThird + 4), 72, 'Дипломатия', () => this.openDiplomacy(view), 'conquest-dip-dialog', true, topThird);
     const tabs = [['map', 'Мир'], ['research', 'Наука'], ['production', 'Заказы'], ['fleet', 'Корабли'],
-      ['battles', 'Бои'], ['actions', 'Партия'], ['victory', 'Победа']] as const;
+      ['missions', 'Миссии'], ['battles', 'Бои'], ['actions', 'Партия'], ['victory', 'Победа']] as const;
     const columns = 4, tabGap = 6, tabWidth = (width - tabGap * (columns - 1)) / columns;
     tabs.forEach(([tab, title], index) => this.control(12 + (index % columns) * (tabWidth + tabGap),
       124 + Math.floor(index / columns) * 52, title, () => {
@@ -1400,6 +1461,7 @@ export class ConquestScene extends Phaser.Scene {
         this.narrowPager(records.length, 652);
       }
     } else if (this.narrowSection === 'fleet') this.renderNarrowFleet(view, manual);
+    else if (this.narrowSection === 'missions') this.renderNarrowMissions(view, manual, width);
     else if (this.narrowSection === 'victory') this.renderNarrowVictory(view, manual, width);
     else {
       this.normalizePage(view.battles.length, 1);
@@ -1439,7 +1501,8 @@ export class ConquestScene extends Phaser.Scene {
         this.render();
       }, `conquest-ship-${current.id}`, true, width);
       const operation = view.operations[String(current.id)];
-      label(288, `HP ${Math.ceil(operation.hull)} · бак ${formatStrategicFuel(current.fuel)}/${formatStrategicFuel(getTravelCapabilities(current.design.strategicEquipment).fuelCapacity)}\n${current.transit ? `→ ${current.transit.destinationId} · ${current.transit.remainingTurns} своих ходов` : `Снаряды: ${operation.ammunition.map(item => item.amount).join(', ') || '—'}`}`);
+      const currentLogistics = getLogisticsCapabilities(current.design);
+      label(288, `HP ${Math.ceil(operation.hull)} · бак ${formatStrategicFuel(current.fuel)}/${formatStrategicFuel(getTravelCapabilities(current.design.strategicEquipment).fuelCapacity)}\n${current.transit ? `→ ${current.transit.destinationId} · ${current.transit.remainingTurns} своих ходов` : `Снаряды: ${operation.ammunition.map(item => item.amount).join(', ') || '—'} · запас ${formatStrategicFuel(operation.logisticsStock)}/${formatStrategicFuel(currentLogistics.stockCapacity)} · передача ${formatStrategicFuel(currentLogistics.transferRate)}/ход · радиус ${currentLogistics.range}`}`);
     } else label(240, `Свои корабли: ${this.shorten(view.galaxy.systems.find(system => system.id === this.selected)!.name, 24)} — нет`);
     const ship = ships.find(item => item.id === this.selectedShips[0]);
     const groups = view.fleets.filter(item => item.systemId === this.selected), group = groups.find(item => item.id === this.selectedGroup);
@@ -1458,21 +1521,107 @@ export class ConquestScene extends Phaser.Scene {
       'conquest-refit', manual && stationary, (width - 8) / 2);
     label(452, groupTransit ? `В пути → ${groupTransit.destinationId} · ${groupTransit.remainingTurns} своих ходов` :
       ship ? this.travelLabel(ship) : 'Прямой перелёт по возможностям проекта');
-    this.control(12, 510, 'Группа +', () => this.command({ kind: 'createFleet', systemId: this.selected, shipIds: [...this.selectedShips] }),
+    const supplyTargets = ship ? this.fieldSupplyOptions(view, ship) : [];
+    const loadQuote = ship && getLogisticsLoadQuote(ship, view.operations[String(ship.id)],
+      view.galaxy.systems.some(system => system.id === ship.systemId && system.visibility === 'explored' &&
+        system.ownerId === this.observer));
+    this.control(12, 478, loadQuote?.ok
+      ? `Загрузить ${formatStrategicFuel(loadQuote.amount)} · ${loadQuote.cost.credits}/${loadQuote.cost.minerals}`
+      : 'Загрузить снабжение',
+      () => ship && this.command({ kind: 'loadLogistics', systemId: ship.systemId, shipId: ship.id }),
+      'conquest-load-logistics', manual && !!loadQuote?.ok, (width - 8) / 2);
+    this.control(20 + (width - 8) / 2, 478,
+      supplyTargets.length ? `Передать снабжение · ${supplyTargets.length}` : 'Передать снабжение',
+      () => ship && this.chooseFieldSupplyTarget(view, ship), 'conquest-field-supply',
+      manual && !!ship && !ship.transit && supplyTargets.length > 0, (width - 8) / 2);
+    this.control(12, 536, 'Группа +', () => this.command({ kind: 'createFleet', systemId: this.selected, shipIds: [...this.selectedShips] }),
       'conquest-create-fleet', manual && this.selectedShips.length >= 2, third);
-    this.control(20 + third, 510, 'Выбрать', () => {
+    this.control(20 + third, 536, 'Выбрать', () => {
       this.pauseAi(); this.render(); const source = this.state;
       chooseItem(this, 'Группы', groups.map(item => ({ label: `#${item.id}: ${item.shipIds.join(', ')}`, value: item.id })), id => {
         if (this.disposed || this.state !== source) return;
         this.selectedGroup = id; this.selectedShips = []; this.render();
       });
     }, 'conquest-select-fleet', groups.length > 0, third);
-    this.control(28 + third * 2, 510, 'Разделить', () => group && this.command({ kind: 'disbandFleet', systemId: group.systemId, fleetId: group.id }),
+    this.control(28 + third * 2, 536, 'Разделить', () => group && this.command({ kind: 'disbandFleet', systemId: group.systemId, fleetId: group.id }),
       'conquest-disband', manual && !!group && !groupTransit, third);
-    label(564, group ? `Группа #${group.id} · кораблей ${group.shipIds.length}` : `Выбрано кораблей: ${this.selectedShips.length}${ship ? ` · первый #${ship.id}` : ''}`);
-    this.narrowPager(ships.length, 612);
-    label(668, costs ? `Цены кр./мин.: бак ${costs.fuel}, HP ${costs.repair}, снаряды ${costs.ammunition}. Расход0.005/ед.` :
+    label(590, group ? `Группа #${group.id} · кораблей ${group.shipIds.length}` : `Выбрано кораблей: ${this.selectedShips.length}${ship ? ` · первый #${ship.id}` : ''}`);
+    this.narrowPager(ships.length, 628);
+    label(684, costs ? `Цены кр./мин.: бак ${costs.fuel}, HP ${costs.repair}, снаряды ${costs.ammunition}. Расход0.005/ед.` :
       'Цены: кр./мин. Расход0.005 топлива/гал. ед.');
+  }
+
+  private renderNarrowMissions(view: ConquestView, manual: boolean, width: number): void {
+    this.normalizePage(view.anomalies.length, 1);
+    const label = (y: number, value: string, name?: string) =>
+      text(this, this.root!, 12, y, value, 14).setWordWrapWidth(width, true).setName(name ?? '');
+    const anomaly = view.anomalies[this.page];
+    label(240, `Политика наград: ${view.missions.rewardPolicy === 'per-participant'
+      ? 'каждому участнику' : 'первому исследователю'}`, 'conquest-mission-policy');
+    if (!anomaly) {
+      label(288, 'Обнаруженных аномалий пока нет. Наблюдайте новые системы, чтобы найти их.');
+    } else {
+      const world = view.galaxy.systems.find(system => system.id === anomaly.systemId);
+      const mission = view.missions.active.find(item => item.anomalyId === anomaly.id);
+      const enemyPresent = view.enemies.some(enemy => enemy.systemId === anomaly.systemId);
+      label(288, `${anomaly.id} · ${world?.name ?? anomaly.systemId} · ${anomaly.researchReward} науки`,
+        'conquest-anomaly');
+      label(330, anomaly.claimed ? 'Награда уже получена по выбранной политике' :
+        mission ? `Экспедиция #${mission.id} · ${mission.progress}/2 собственных ходов${enemyPresent ? ' · пауза: противник в системе' : ''}` :
+          `Запуск: ${ANOMALY_MISSION_COST.credits} кр. / ${ANOMALY_MISSION_COST.minerals} мин. · 2 хода`,
+      'conquest-mission-progress');
+      const stationed = view.ships.filter(ship => ship.systemId === anomaly.systemId && !ship.transit);
+      this.control(12, 386, mission ? 'Отменить экспедицию' : 'Назначить корабль', () => mission
+        ? this.command({ kind: 'cancelAnomalyMission', missionId: mission.id })
+        : this.chooseAnomalyShip(view, anomaly), 'conquest-anomaly-mission',
+      manual && (mission !== undefined || !anomaly.claimed && !view.missions.active.length &&
+        stationed.length > 0 &&
+        view.treasury.credits >= ANOMALY_MISSION_COST.credits &&
+        view.treasury.minerals >= ANOMALY_MISSION_COST.minerals), width);
+    }
+    this.narrowPager(view.anomalies.length, 450);
+    label(516, 'Корабль должен стоять в системе аномалии. Бой приостанавливает исследование; перемещение во время экспедиции запрещено.');
+    label(602, 'Награда фиксируется при создании карты; отмена не возвращает стоимость, повторный вход не меняет награду.');
+  }
+
+  private chooseAnomalyShip(view: ConquestView, anomaly: ConquestView['anomalies'][number]): void {
+    const ships = view.ships.filter(ship => ship.systemId === anomaly.systemId && !ship.transit);
+    if (!ships.length) return;
+    const source = this.state;
+    this.pauseAi();
+    this.render();
+    chooseItem(this, 'Корабль научной экспедиции', ships.map(ship => ({
+      label: `#${ship.id} ${ship.design.name} · корпус ${Math.ceil(view.operations[String(ship.id)].hull)}`,
+      value: ship.id
+    })), shipId => {
+      if (!this.disposed && this.state === source) this.command({
+        kind: 'startAnomalyMission', systemId: anomaly.systemId, shipId
+      });
+    });
+  }
+
+  private fieldSupplyOptions(view: ConquestView, source: ConquestView['ships'][number]): Array<{
+    ship: ConquestView['ships'][number]; amount: number
+  }> {
+    return view.ships.flatMap(ship => {
+      const quote = getFieldSupplyQuote(source, view.operations[String(source.id)], ship, view.galaxy.systems);
+      return quote.ok ? [{ ship, amount: quote.amount }] : [];
+    }).sort((left, right) => left.ship.id - right.ship.id);
+  }
+
+  private chooseFieldSupplyTarget(view: ConquestView, sourceShip: ConquestView['ships'][number]): void {
+    const options = this.fieldSupplyOptions(view, sourceShip), source = this.state;
+    if (!options.length) return;
+    this.pauseAi();
+    this.render();
+    chooseItem(this, `Корабль-источник #${sourceShip.id}: выбрать получателя`, options.map(option => ({
+      label: `#${option.ship.id} ${option.ship.design.name} · +${formatStrategicFuel(option.amount)} топлива`,
+      value: option.ship.id
+    })), targetShipId => {
+      if (!this.disposed && this.state === source) this.command({
+        kind: 'fieldSupply', systemId: sourceShip.systemId, sourceShipId: sourceShip.id, targetShipId
+      });
+    });
   }
 
   private openReplay(): void {

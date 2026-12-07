@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { createConquest, conquestSchema, executeConquestCommand, getConquestOutcome, getConquestView, type Conquest } from '../src/domain/conquest';
+import { createConquest, conquestSchema, executeConquestCommand, getConquestOutcome, getConquestView,
+  visibleConquestSystems, type Conquest } from '../src/domain/conquest';
 import { generateBrowserGalaxy } from '../src/utils/BrowserGalaxyGenerator';
 import { getPopulationTechnologyForecast } from '../src/domain/campaignPopulation';
 import { getColonyWorldType } from '../src/domain/campaignColonyEffects';
@@ -9,6 +10,7 @@ import { decodeConquestSave, encodeConquestSave } from '../src/utils/ConquestSav
 import { validateGalaxyMap } from '../src/domain/galaxyMap';
 import { createOperationalState } from '../src/domain/campaignOperations';
 import { createDesign, createComponentWithId, installComponent } from '../src/domain/shipDesign';
+import { getWorldDistance } from '../src/domain/campaignTravel';
 import { finishWorkTravel } from './fixtures/colonyWork';
 import { activeOf } from './fixtures/conquestSides';
 
@@ -236,6 +238,48 @@ it('does not leak an unstudied barren type through mining income or allow coloni
   expect(getConquestView(studied, 'player-01').income.minerals).toBe(5008);
   expect(getConquestView(studied, 'player-01').colonization.find(world => world.systemId === 'rift')?.quote)
     .toMatchObject({ ok: false, code: 'UNINHABITABLE' });
+});
+
+it('extends own scanner visibility only after calibration and keeps distant enemy ships hidden', () => {
+  const generated = generateBrowserGalaxy(40, 41);
+  if (!generated.ok) throw new Error(generated.message);
+  const map = generated.map, home = map.participants[0].homeWorldId;
+  const target = map.worlds.find(world => world.ownerId === null &&
+    getWorldDistance(map.worlds, home, world.id) > 200 && getWorldDistance(map.worlds, home, world.id) <= 400);
+  expect(target).toBeDefined();
+  const distant = map.worlds.find(world => world.ownerId === null &&
+    getWorldDistance(map.worlds, home, world.id) > 400);
+  expect(distant).toBeDefined();
+
+  const state = createConquest(undefined, undefined, 41, map);
+  const scanner = installComponent(createDesign('corvette', true), 'service_1',
+    createComponentWithId('scanner', 'calibration-test-scanner'));
+  state.session.production.lastOrderId = 3;
+  state.session.ships.push({ id: 3, factionId: 'player-01', systemId: home, design: scanner, fuel: 3000 });
+  state.operations['3'] = createOperationalState(scanner);
+  const calibrationPrerequisites = ['engineering', 'applied', 'scientific-method'];
+  state.research['player-01'].completed = calibrationPrerequisites;
+  state.researchJournal['player-01'] = Object.fromEntries(calibrationPrerequisites.map(id => [id, 1]));
+
+  const uncalibrated = conquestSchema.parse(state);
+  expect(visibleConquestSystems(uncalibrated, 'player-01').has(target!.id)).toBe(false);
+  const calibrated = structuredClone(uncalibrated);
+  calibrated.research['player-01'].completed.push('sensor-calibration');
+  calibrated.researchJournal['player-01']['sensor-calibration'] = 1;
+  const view = getConquestView(conquestSchema.parse(calibrated), 'player-01');
+  expect(view.galaxy.systems.find(world => world.id === target!.id)?.visibility).toBe('explored');
+  expect(view.environmentKnowledge).not.toHaveProperty(target!.id);
+
+  const hiddenEnemy = structuredClone(calibrated);
+  const enemyDesign = createDesign('fighter', true);
+  hiddenEnemy.session.production.lastOrderId = 4;
+  hiddenEnemy.session.ships.push({ id: 4, factionId: 'player-02', systemId: distant!.id,
+    design: enemyDesign, fuel: 3000 });
+  hiddenEnemy.operations['4'] = createOperationalState(enemyDesign);
+  const hiddenView = getConquestView(conquestSchema.parse(hiddenEnemy), 'player-01');
+  expect(hiddenView).toEqual(view);
+  expect(hiddenView.galaxy.systems.find(world => world.id === distant!.id)?.visibility).toBe('unknown');
+  expect(hiddenView.enemies).not.toContainEqual(expect.objectContaining({ id: 4 }));
 });
 
 it('rejects a tree missing its only reachable adaptation and rejects previous military versions', () => {

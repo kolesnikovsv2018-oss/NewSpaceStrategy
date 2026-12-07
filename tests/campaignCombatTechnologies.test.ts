@@ -145,7 +145,8 @@ describe('N13: actual runtime boundaries', () => {
       { ...slot.component, technologyVariant: 'compact' as const } : null })) };
     expect(getRefitOperationalState(base, compact, operation)).toEqual(operation);
     const next = { ...upgraded(base), hullVariant: 'reinforced' as const };
-    expect(getRefitOperationalState(base, next, operation)).toEqual({ hull: 123, ammunition: [{ slotId: 'projectile_1', amount: 0 }] });
+    expect(getRefitOperationalState(base, next, operation)).toEqual({ hull: 123,
+      ammunition: [{ slotId: 'projectile_1', amount: 0 }], logisticsStock: 0, logisticsUsedThisTurn: 0 });
     expect(() => getRefitOperationalState(next, base, { ...operation, hull: 550 })).toThrow('предел HP');
   });
 });

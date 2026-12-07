@@ -141,14 +141,16 @@ describe('effective equipment and paid refit', () => {
     state = apply(restored, { kind: 'assignWorkers', systemId: 'sol', workers: { industry: 1000, research: 4000, culture: 0 } });
     state = round(state);
     expect(state.session.ships.find(ship => ship.id === setup.id)!).toMatchObject({ design: target, fuel: 1 });
-    expect(state.operations[String(setup.id)]).toEqual({ hull: 123, ammunition: [{ slotId: 'projectile_1', amount: 7 }] });
+    expect(state.operations[String(setup.id)]).toEqual({ hull: 123,
+      ammunition: [{ slotId: 'projectile_1', amount: 7 }], logisticsStock: 0, logisticsUsedThisTurn: 0 });
     expect(state.colonyOutput.projects).toEqual([]);
     expect(getConquestView(state, 'player-02').workProjects).toEqual([]);
   });
 
   it('leaves new or changed projectile slots empty and rejects reducing max HP', () => {
     const { design } = paidShip(), target = compact(design);
-    const operation = { hull: 100, ammunition: [{ slotId: 'projectile_1', amount: 7 }] };
+    const operation = { hull: 100, ammunition: [{ slotId: 'projectile_1', amount: 7 }],
+      logisticsStock: 0, logisticsUsedThisTurn: 0 };
     expect(getRefitOperationalState(design, target, operation).ammunition[0].amount).toBe(7);
     const weapon = target.slots.find(slot => slot.id === 'projectile_1')!.component!;
     if (weapon.kind !== 'projectile') throw new Error('Missing projectile');

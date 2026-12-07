@@ -1,5 +1,5 @@
-version: 11
-id: orion-technologies-v11
+version: 12
+id: orion-technologies-v12
 initial:
   hulls:
     - fighter
@@ -31,6 +31,8 @@ nodes:
         component: scanner
       - kind: component-unlock
         component: cargoExpansion
+      - kind: component-unlock
+        component: logistics
       - kind: building-unlock
         buildingId: science-lab
   - id: support
@@ -203,6 +205,14 @@ nodes:
     effects:
       - kind: strategic-equipment-unlock
         option: extended-tank
+  - id: sensor-calibration
+    name: Калибровка сенсоров
+    prerequisites:
+      - scientific-method
+    researchCost: 3000
+    effects:
+      - kind: sensor-range
+        bonus: 200
 variantPolicy:
   id: component-bands-v1
   tiers:

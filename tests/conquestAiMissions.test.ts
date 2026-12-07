@@ -72,7 +72,13 @@ describe('AI offensive missions', () => {
     const initial = createBaselineStart(input).state;
     initial.victory.enabled = ['military'];
     const run = runBaseline(input, { state: conquestSchema.parse(initial), turnsExecuted: 0 });
-    expect(run.status).toBe('completed');
+    expect(run.status, JSON.stringify({ turnsExecuted: run.turnsExecuted, outcome: run.outcome,
+      commandCounts: run.commands.reduce<Record<string, number>>((counts, record) => {
+        counts[record.command.kind] = (counts[record.command.kind] ?? 0) + 1;
+        return counts;
+      }, {}), ships: run.finalState.session.ships.map(ship => ({ id: ship.id, factionId: ship.factionId,
+        systemId: ship.systemId, transit: ship.transit?.destinationId })), claims: run.finalState.missions.claimedRewards,
+      missions: run.finalState.missions.active })).toBe('completed');
     expect(run.turnsExecuted).toBeLessThanOrEqual(200);
     expect(run.battles.length, JSON.stringify({ outcome: run.outcome, turnsExecuted: run.turnsExecuted,
       targets: run.finalState.victory.militaryTargets, achievements: run.finalState.victory.militaryAchievements,

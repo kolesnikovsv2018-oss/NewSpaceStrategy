@@ -3,7 +3,7 @@ import { HULLS, type ShipDesign, type ComponentKind } from '../domain/shipDesign
 
 const colors: Record<ComponentKind, number> = {
   beam: 0x74e4ff, projectile: 0xffc477, engine: 0x80f5b9, shield: 0xab9dff, armor: 0xd4dce8,
-  mining: 0xffdd66, repair: 0x72e693, scanner: 0xe5a7ff, cargoExpansion: 0xb8a18b
+  mining: 0xffdd66, repair: 0x72e693, scanner: 0xe5a7ff, cargoExpansion: 0xb8a18b, logistics: 0x7dc7a8
 };
 
 /** Shared by designer preview and the runtime sprite: same hull and same hardpoints. */

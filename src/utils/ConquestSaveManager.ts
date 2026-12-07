@@ -4,9 +4,9 @@ import type { StoragePort } from './ShipDesignManager';
 import { z } from 'zod';
 
 const currentConquestSchema = conquestSchema;
-// Н18 добавляет выбираемые цели, проекты победы и голосования; миграций старых версий нет.
-export const CONQUEST_SAVE_VERSION = 21;
-export const CONQUEST_RULES_VERSION = 18;
+// Н19 добавляет снимок аномалий, политику наград, миссии и оперативный запас логистики.
+export const CONQUEST_SAVE_VERSION = 22;
+export const CONQUEST_RULES_VERSION = 19;
 const saveSchema = z.object({ format: z.literal('orion-campaign'), schemaVersion: z.literal(CONQUEST_SAVE_VERSION),
   rulesVersion: z.literal(CONQUEST_RULES_VERSION), conquest: currentConquestSchema }).strict();
 const byteLimit = 5_000_000;
@@ -27,7 +27,7 @@ export class ConquestSaveManager {
       const json = (this.providedStorage ?? globalThis.localStorage).getItem(CampaignSaveManager.STORAGE_KEY);
       if (json === null) return { ok: false, message: 'Сохранение отсутствует' };
       return { ok: true, state: decodeConquestSave(json) };
-    } catch { return { ok: false, message: 'Не удалось загрузить кампанию: требуется актуальный формат 21/18. Мирные сохранения открываются на мирной карте.' }; }
+    } catch { return { ok: false, message: 'Не удалось загрузить кампанию: требуется актуальный формат 22/19. Мирные сохранения открываются на мирной карте.' }; }
   }
   save(input: unknown): { ok: true } | { ok: false; message: string } {
     try {

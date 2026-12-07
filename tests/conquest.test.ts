@@ -237,7 +237,8 @@ it('resolves arrival, captures, removes lost groups and cannot apply a stale end
     { id: 1, factionId: 'player-01', systemId: 'sol', fuel: 2000, design, transit: diagnosticTransit('sol', 'eden', design) },
     { id: 2, factionId: 'player-02', systemId: 'eden', fuel: 2000, design }
   ];
-  state.operations = { '1': createOperationalState(design), '2': { hull: 1, ammunition: [] } };
+  state.operations = { '1': createOperationalState(design),
+    '2': { hull: 1, ammunition: [], logisticsStock: 0, logisticsUsedThisTurn: 0 } };
   const command = { kind: 'endTurn', factionId: 'player-01', expectedTurn: 1 };
   const result = executeConquestCommand(state, command);
   if (!result.ok) throw new Error(result.message);
@@ -255,7 +256,7 @@ it('validates before storage access and preserves previous bytes on write failur
   expect(manager.save(createConquest()).ok).toBe(false);
   expect(bytes).toBe(before);
   expect(manager.load().ok).toBe(true);
-  expect(() => decodeConquestSave(before.replace('"schemaVersion":21', '"schemaVersion":999'))).toThrow();
+  expect(() => decodeConquestSave(before.replace('"schemaVersion":22', '"schemaVersion":999'))).toThrow();
 });
 
 it('requires each saved battle report to describe exactly one two-participant pair', () => {
@@ -274,8 +275,8 @@ it('requires each saved battle report to describe exactly one two-participant pa
 it('accepts only the current conquest save and requires explicit battle policy', () => {
   const current = createConquest();
   const currentEnvelope = JSON.parse(encodeConquestSave(current));
-  expect(currentEnvelope).toMatchObject({ schemaVersion: 21, rulesVersion: 18,
-    conquest: { encounterPolicy: 'conquest-encounters-v2', battlePolicy: 'campaign-v2', researchTree: { version: 11 } } });
+  expect(currentEnvelope).toMatchObject({ schemaVersion: 22, rulesVersion: 19,
+    conquest: { encounterPolicy: 'conquest-encounters-v2', battlePolicy: 'campaign-v2', researchTree: { version: 12 } } });
   expect(decodeConquestSave(JSON.stringify(currentEnvelope))).toEqual(current);
   expect(() => conquestSchema.parse({ ...current, encounterPolicy: 'future-encounters' })).toThrow();
   const { encounterPolicy: _encounterPolicy, ...missingEncounterPolicy } = current;
@@ -312,7 +313,8 @@ it('removes captured production and invalidated groups while preserving survivin
     { id: 4, factionId: 'player-02', systemId: 'eden', fuel: 2000, design }
   ];
   state.operations = { '1': createOperationalState(design), '2': createOperationalState(design),
-    '3': { hull: 1, ammunition: [] }, '4': { hull: 1, ammunition: [] } };
+    '3': { hull: 1, ammunition: [], logisticsStock: 0, logisticsUsedThisTurn: 0 },
+    '4': { hull: 1, ammunition: [], logisticsStock: 0, logisticsUsedThisTurn: 0 } };
   state.session.fleets = { lastFleetId: 2, items: [
     { id: 1, factionId: 'player-01', systemId: 'sol', shipIds: [1, 2] },
     { id: 2, factionId: 'player-02', systemId: 'eden', shipIds: [3, 4] }
