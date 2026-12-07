@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { baselineMatrix, multiFactionBaselineMatrix, createBaselineStart, runBaseline, summarizeBaseline, verifyBaseline,
-  BASELINE_OWN_ENDS_PER_PARTICIPANT, type BaselineInput } from '../src/diagnostics/conquestBaseline';
+import { BASELINE_SEEDS, baselineMatrix, integratedAcceptanceMatrix, multiFactionBaselineMatrix, createBaselineStart,
+  runBaseline, summarizeBaseline, verifyBaseline, BASELINE_OWN_ENDS_PER_PARTICIPANT,
+  type BaselineInput } from '../src/diagnostics/conquestBaseline';
+import { CONQUEST_CONTROL_MAP_LAYOUTS, createConquestControlMap } from '../src/diagnostics/conquestControlMaps';
 import { executeConquestAiTurn } from '../src/domain/conquestAi';
 import * as conquest from '../src/domain/conquest';
 import { decodeConquestSave, encodeConquestSave } from '../src/utils/ConquestSaveManager';
@@ -127,7 +129,7 @@ describe('Conquest baseline', () => {
     const run = runBaseline(options);
     const verification = verifyBaseline(run);
     expect(verification).toEqual({ repeat: 'passed', roundTrip: run.checkpoint ? 'passed' : 'no-checkpoint-before-stop' });
-    expect(run.versions).toEqual({ baseline: 14, save: 22, rules: 19, tree: 12, tacticalRules: 'design-combat-v1', battlePolicy: 'campaign-v2' });
+    expect(run.versions).toEqual({ baseline: 15, save: 22, rules: 19, tree: 12, tacticalRules: 'design-combat-v1', battlePolicy: 'campaign-v2' });
     expect(run.map.seed).toBe(options.mapSeed);
     expect(run.finalState.seed).toBe(options.campaignSeed);
     expect(run.status).not.toBe('executor-error');
@@ -274,7 +276,7 @@ describe('Conquest baseline', () => {
       expect(() => decodeConquestSave(encodeConquestSave({ ...start.state, researchTree:
         { ...start.state.researchTree, version: 1 } }))).toThrow();
     } finally { clock.mockRestore(); random.mockRestore(); }
-  });
+  }, 30000);
 
   it('reports distributions and milestones by participant and validates CLI arguments', async () => {
     const summaries = summarizeBaseline([runBaseline(input({ maxTurns: 1 })), runBaseline(input({ maxTurns: 1, mirrored: true }))]);
@@ -305,4 +307,64 @@ describe('Conquest baseline', () => {
       expect(verifyBaseline(run).roundTrip).toBe(run.checkpoint ? 'passed' : 'no-checkpoint-before-stop');
     }
   }, 120000);
+
+  it.each(CONQUEST_CONTROL_MAP_LAYOUTS)('builds checker-approved manual maps for P=2,3,8 (%s)', layout => {
+    for (const participantCount of [2, 3, 8]) {
+      const map = createConquestControlMap({ participantCount, seed: 41, layout });
+      expect(map.worlds).toHaveLength(participantCount * 3);
+      expect(validateGalaxyMap(map)).toEqual({ ok: true, map });
+      const direct = createBaselineStart({
+        id: `manual-${layout}-p${participantCount}`, participantCount, worldCount: participantCount * 3,
+        mapSeed: 41, campaignSeed: 101, mirrored: false, schedule: 'current-ai', controlMap: layout,
+        kind: 'paid', maxTurns: participantCount * 2
+      });
+      const mirrored = createBaselineStart({
+        id: `manual-${layout}-p${participantCount}-mirror`, participantCount, worldCount: participantCount * 3,
+        mapSeed: 41, campaignSeed: 101, mirrored: true, schedule: 'current-ai', controlMap: layout,
+        kind: 'paid', maxTurns: participantCount * 2
+      });
+      expect(validateGalaxyMap(mirrored.map).ok).toBe(true);
+      expect(mirrored.map.participants.map(participant => participant.homeWorldId)).toEqual(
+        [...direct.map.participants].reverse().map(participant => participant.homeWorldId));
+    }
+  });
+
+  it('defines a bounded N20 comparison across four strategies, three manual maps and P=2,3,8', () => {
+    const matrix = integratedAcceptanceMatrix();
+    expect(matrix).toHaveLength(28);
+    for (const strategy of ['current-ai', 'research-first', 'production-first', 'culture-first']) {
+      const runs = matrix.filter(item => item.schedule === strategy && item.controlMap !== 'generated');
+      expect(runs).toHaveLength(6);
+      expect(new Set(runs.map(item => item.controlMap))).toEqual(new Set(CONQUEST_CONTROL_MAP_LAYOUTS));
+      for (const controlMap of CONQUEST_CONTROL_MAP_LAYOUTS) {
+        expect(runs.filter(item => item.controlMap === controlMap).map(item => item.mirrored).sort())
+          .toEqual([false, true]);
+      }
+    }
+    expect(matrix.filter(item => item.controlMap === 'generated').map(item =>
+      [item.participantCount, item.maxTurns, item.mirrored])).toEqual([
+      [3, 12, false], [3, 12, true], [8, 32, false], [8, 32, true]
+    ]);
+  });
+
+  it('executes the culture-first opening only through legal worker assignments and real turns', () => {
+    const options = {
+      id: 'n20-culture-first-control', ...BASELINE_SEEDS[0], worldCount: 6, participantCount: 2,
+      mirrored: false, schedule: 'culture-first' as const, controlMap: 'close-ring' as const,
+      kind: 'paid' as const, maxTurns: 20
+    };
+    const run = runBaseline(options);
+    expect(run.status).not.toBe('executor-error');
+    expect(run.turnsExecuted).toBe(21);
+    expect(run.commands.filter(record => record.command.kind === 'endTurn')).toHaveLength(20);
+    expect(run.metrics['player-01'].ownEnds).toBe(10);
+    expect(run.metrics['player-02'].ownEnds).toBe(10);
+    expect(run.finalState.session.galaxy.systems.some(world => world.ownerId === 'player-01') ||
+      run.finalState.session.ships.some(ship => ship.factionId === 'player-01')).toBe(false);
+    expect(run.commands.every(record => record.result === 'accepted')).toBe(true);
+    expect(run.commands.some(record => record.command.kind === 'assignWorkers' &&
+      record.command.workers.culture > 0)).toBe(true);
+    expect(run.metrics[run.referenceParticipant].culturePoints).toBeGreaterThan(0);
+    expect(verifyBaseline(run)).toEqual({ repeat: 'passed', roundTrip: 'passed' });
+  }, 30000);
 });

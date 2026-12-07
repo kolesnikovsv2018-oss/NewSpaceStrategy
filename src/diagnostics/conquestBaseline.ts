@@ -12,8 +12,9 @@ import { CONQUEST_RULES_VERSION, CONQUEST_SAVE_VERSION, decodeConquestSave, enco
 import { calculateShipStats } from '../domain/shipDesign';
 import { getTravelCapabilities } from '../domain/campaignTravel';
 import { MAX_CAMPAIGN_SHIPS } from '../domain/campaignShips';
+import { CONQUEST_CONTROL_MAP_LAYOUTS, createConquestControlMap } from './conquestControlMaps';
 
-export const BASELINE_VERSION = 14;
+export const BASELINE_VERSION = 15;
 export const BASELINE_TRACE_VERSION = 2;
 export const BASELINE_OWN_ENDS_PER_PARTICIPANT = 100;
 export const BASELINE_SEEDS = [
@@ -21,15 +22,17 @@ export const BASELINE_SEEDS = [
   { mapSeed: 12345, campaignSeed: 67890 },
   { mapSeed: 98765, campaignSeed: 43210 }
 ] as const;
-const scheduleSchema = z.enum(['current-ai', 'research-first', 'production-first']);
+export const baselineStrategySchema = z.enum(['current-ai', 'research-first', 'production-first', 'culture-first']);
+const BASELINE_MATRIX_SCHEDULES = ['current-ai', 'research-first', 'production-first'] as const;
 const inputSchema = z.object({
   id: z.string().min(1).max(100),
-  worldCount: z.union([z.literal(6), z.literal(40), z.literal(256)]),
+  worldCount: z.number().int().min(6).max(256),
   participantCount: z.number().int().min(2).max(MAX_PARTICIPANTS).default(2),
   mapSeed: z.number().int().min(1).max(0xffffffff),
   campaignSeed: z.number().int().min(1).max(0xffffffff),
   mirrored: z.boolean(),
-  schedule: scheduleSchema,
+  schedule: baselineStrategySchema,
+  controlMap: z.enum(['generated', ...CONQUEST_CONTROL_MAP_LAYOUTS]).default('generated'),
   kind: z.enum(['paid', 'symmetric-boundary', 'supply-boundary']),
   maxTurns: z.number().int().min(1).max(800)
 }).strict().superRefine((input, ctx) => {
@@ -38,6 +41,10 @@ const inputSchema = z.object({
   }
   if (input.maxTurns > input.participantCount * BASELINE_OWN_ENDS_PER_PARTICIPANT) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['maxTurns'], message: 'Горизонт превышает лимит собственных ходов' });
+  }
+  if (input.controlMap !== 'generated' && input.worldCount !== input.participantCount * 3) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['worldCount'],
+      message: 'Ручная контрольная карта должна содержать только дома и гарантированные стартовые цели' });
   }
 });
 export const baselineInputSchema = inputSchema;
@@ -75,7 +82,7 @@ export interface CommandRecord {
 }
 export interface BaselineRun {
   input: BaselineInput;
-  versions: { baseline: 14; save: typeof CONQUEST_SAVE_VERSION; rules: typeof CONQUEST_RULES_VERSION;
+  versions: { baseline: 15; save: typeof CONQUEST_SAVE_VERSION; rules: typeof CONQUEST_RULES_VERSION;
     battlePolicy: Conquest['battlePolicy']; tree: number; tacticalRules: 'design-combat-v1' };
   map: GalaxyMap;
   participantOrder: ParticipantId[];
@@ -160,14 +167,16 @@ export interface BaselineDiagnostics {
 export function baselineMatrix(): BaselineInput[] {
   const matrix: BaselineInput[] = [];
   for (const seeds of BASELINE_SEEDS) for (const worldCount of [6, 40, 256] as const) {
-    for (const schedule of scheduleSchema.options) for (const mirrored of [false, true]) {
+    for (const schedule of BASELINE_MATRIX_SCHEDULES) for (const mirrored of [false, true]) {
       matrix.push({ id: `${worldCount}-${seeds.mapSeed}-${schedule}-${mirrored ? 'mirror' : 'direct'}`,
-        ...seeds, worldCount, participantCount: 2, mirrored, schedule, kind: 'paid', maxTurns: 200 });
+        ...seeds, worldCount, participantCount: 2, mirrored, schedule, controlMap: 'generated',
+        kind: 'paid', maxTurns: 200 });
     }
   }
   for (const kind of ['symmetric-boundary', 'supply-boundary'] as const) for (const mirrored of [false, true]) {
     matrix.push({ id: `${kind}-${mirrored ? 'mirror' : 'direct'}`, ...BASELINE_SEEDS[0],
-      worldCount: 6, participantCount: 2, mirrored, schedule: 'current-ai', kind, maxTurns: 8 });
+      worldCount: 6, participantCount: 2, mirrored, schedule: 'current-ai', controlMap: 'generated',
+      kind, maxTurns: 8 });
   }
   return matrix;
 }
@@ -176,20 +185,46 @@ export function multiFactionBaselineMatrix(): BaselineInput[] {
   return ([3, MAX_PARTICIPANTS] as const).flatMap(participantCount => [false, true].map(mirrored => ({
     id: `p${participantCount}-40-${BASELINE_SEEDS[0].mapSeed}-${mirrored ? 'mirror' : 'direct'}`,
     ...BASELINE_SEEDS[0], worldCount: 40 as const, participantCount, mirrored,
-    schedule: 'current-ai' as const, kind: 'paid' as const,
+    schedule: 'current-ai' as const, controlMap: 'generated' as const, kind: 'paid' as const,
     maxTurns: participantCount * BASELINE_OWN_ENDS_PER_PARTICIPANT
   })));
+}
+
+export function integratedAcceptanceMatrix(): BaselineInput[] {
+  const strategies = baselineStrategySchema.options;
+  const manualMaps = CONQUEST_CONTROL_MAP_LAYOUTS;
+  const runs: BaselineInput[] = [];
+  manualMaps.forEach((controlMap, mapIndex) => {
+    const seeds = BASELINE_SEEDS[mapIndex];
+    for (const schedule of strategies) for (const mirrored of [false, true]) {
+      runs.push({
+        id: `n20-${controlMap}-${schedule}-${mirrored ? 'mirror' : 'direct'}`,
+        ...seeds, worldCount: 6, participantCount: 2, mirrored, schedule, controlMap,
+        kind: 'paid', maxTurns: 20
+      });
+    }
+  });
+  for (const input of multiFactionBaselineMatrix()) {
+    runs.push({ ...input, id: `n20-${input.id}`, maxTurns: input.participantCount * 4 });
+  }
+  return runs;
 }
 
 export function createBaselineStart(input: BaselineInput): {
   state: Conquest; map: GalaxyMap; referenceParticipant: ParticipantId
 } {
   const options = inputSchema.parse(input);
-  const generated = generateGalaxy({ worldCount: options.worldCount, participantCount: options.participantCount, seed: options.mapSeed,
-    generatorVersion: GALAXY_GENERATOR_VERSION, profileId: GALAXY_PROFILE_ID });
-  if (!generated.ok) throw new Error(generated.message);
-  const referenceHomeWorldId = generated.map.participants[0].homeWorldId;
-  let map = generated.map;
+  let map: GalaxyMap;
+  if (options.controlMap === 'generated') {
+    const generated = generateGalaxy({ worldCount: options.worldCount, participantCount: options.participantCount,
+      seed: options.mapSeed, generatorVersion: GALAXY_GENERATOR_VERSION, profileId: GALAXY_PROFILE_ID });
+    if (!generated.ok) throw new Error(generated.message);
+    map = generated.map;
+  } else {
+    map = createConquestControlMap({ participantCount: options.participantCount,
+      seed: options.mapSeed, layout: options.controlMap });
+  }
+  const referenceHomeWorldId = map.participants[0].homeWorldId;
   if (options.mirrored) {
     const participants = map.participants;
     const ids = participants.map(participant => participant.id);
@@ -266,9 +301,31 @@ function priorOwnEnds(state: Conquest): Record<ParticipantId, number> {
 function commandFor(state: Conquest, input: BaselineInput, referenceParticipant: ParticipantId): ConquestCommand {
   const participantId = getActiveParticipant(state.session.schedule);
   const view = getConquestView(state, participantId);
+  const fields = { factionId: participantId, expectedTurn: view.turn };
+  if (input.kind !== 'paid') return { ...fields, kind: 'endTurn' };
+  if (participantId !== referenceParticipant || input.schedule === 'current-ai') return planConquestAction(view);
+  if (input.schedule === 'culture-first') {
+    const targetWorkers = (workers: { industry: number; research: number; culture: number }) => {
+      const population = workers.industry + workers.research + workers.culture;
+      const culture = population ? Math.max(1, Math.floor(population / 2)) : 0;
+      const research = view.research.completed.length < view.researchTree.nodes.length
+        ? Math.min(population - culture, 1) : 0;
+      return { industry: population - culture - research, research, culture };
+    };
+    const colony = view.population.slice().sort((left, right) =>
+      left.systemId < right.systemId ? -1 : left.systemId > right.systemId ? 1 : 0).find(item => {
+      const workforce = view.colonyOutput.assignments[item.systemId];
+      const target = targetWorkers(workforce);
+      return workforce.culture !== target.culture || workforce.research !== target.research ||
+        workforce.industry !== target.industry;
+    });
+    if (colony) {
+      return { kind: 'assignWorkers', factionId: participantId, expectedTurn: view.turn,
+        systemId: colony.systemId, workers: targetWorkers(view.colonyOutput.assignments[colony.systemId]) };
+    }
+    return planConquestAction(view);
+  }
   const normal = planConquestAction(view);
-  if (input.kind !== 'paid') return { kind: 'endTurn', factionId: participantId, expectedTurn: view.turn };
-  if (participantId !== referenceParticipant || input.schedule === 'current-ai') return normal;
   if (input.schedule === 'research-first' && view.research.completed.length < view.researchTree.nodes.length) {
     return normal.kind === 'enqueueProduction'
       ? { kind: 'endTurn', factionId: participantId, expectedTurn: view.turn } : normal;
@@ -508,7 +565,8 @@ export function verifyBaseline(run: BaselineRun): { repeat: 'passed'; roundTrip:
 export function summarizeBaseline(runs: BaselineRun[]) {
   const groups = new Map<string, BaselineRun[]>();
   for (const run of runs) {
-    const key = `P=${run.input.participantCount}/${run.input.kind}/${run.input.worldCount}/${run.input.schedule}`;
+    const map = run.input.controlMap === 'generated' ? '' : `/${run.input.controlMap}`;
+    const key = `P=${run.input.participantCount}/${run.input.kind}/${run.input.worldCount}${map}/${run.input.schedule}`;
     const group = groups.get(key) ?? [];
     group.push(run); groups.set(key, group);
   }

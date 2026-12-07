@@ -231,6 +231,27 @@ it('runs the diplomatic win through contact, explicit ballots, a complete round,
   expect(getConquestOutcome(loaded)).toEqual(getConquestOutcome(state));
 });
 
+it('does not offer or accept a council vote after every other participant is eliminated', () => {
+  let state = createConquest({ mode: 'local' }, undefined, 7, undefined, ['diplomacy']);
+  for (const world of state.session.galaxy.systems) {
+    if (world.ownerId === 'player-02') {
+      world.ownerId = null;
+      state.colonyOutput.assignments[world.id] = { industry: 0, research: 0, culture: 0 };
+    }
+  }
+  state.session.ships = state.session.ships.filter(ship => ship.factionId !== 'player-02');
+  state.operations = Object.fromEntries(state.session.ships.map(ship =>
+    [String(ship.id), state.operations[String(ship.id)]]));
+  state = conquestSchema.parse(state);
+
+  const view = getConquestView(state, 'player-01');
+  expect(view.victory.eligibleCandidates).toEqual(['player-01']);
+  expect(view.victory.canConveneCouncil).toBe(false);
+  expect(planConquestAction(view).kind).not.toBe('startVictoryVote');
+  expect(command(state, 'player-01', { kind: 'startVictoryVote', candidate: 'player-01' }))
+    .toMatchObject({ ok: false, code: 'DIPLOMACY_VOTE_INELIGIBLE' });
+});
+
 it('makes the AI oppose a public final project when a rival seeks the council victory', () => {
   let state = scienceReady();
   state.victory.enabled = ['science', 'diplomacy'];

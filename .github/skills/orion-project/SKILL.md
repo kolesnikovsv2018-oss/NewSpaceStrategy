@@ -5,6 +5,37 @@ description: 'Контекст Orion, стек, карта кода и план 
 
 # Orion: быстрый вход в проект
 
+## Н20: частичная интеграционная проверка (2026-12-07)
+
+**Н20 остаётся «В процессе».** Диагностический runner baseline15 исполняет
+и повторяет 28 сценариев: 24 P=2 на трёх ручных картах с direct/mirror и
+четырьмя расписаниями, плюс generated P=3/8. Результат —
+[`n20-integrated-acceptance.json`](../../../reports/2026-12-07/n20-integrated-acceptance.json):
+28 timeout, 0 executor-error, все28 repeat/round-trip passed, 16 тактических
+боёв и 0 боевых timeout. Это ограниченные бюджеты, не доказательство поражения
+или универсального баланса. `current-ai` — ориентир общей политики с военной
+целью, не отдельный гарантированный military rush.
+
+Матрица выявила, что после устранения остальных участников нельзя предлагать
+голосование с единственным живым электоратом: `canConveneCouncil` требует
+минимум двух участников, command boundary возвращает
+`DIPLOMACY_VOTE_INELIGIBLE`; регрессия в
+[`campaignVictory.test.ts`](../../../tests/campaignVictory.test.ts).
+Для close-ring culture-first direct 21 `turnsExecuted` включает пропущенный
+слот выбывшего участника: успешно выполнено20 команд endTurn и10 ownEnds на
+каждую сторону. Читайте оба счётчика; контракт зафиксирован в
+[`CONQUEST_BASELINE.md`](../../../docs/CONQUEST_BASELINE.md) и
+[`conquestBaseline.test.ts`](../../../tests/conquestBaseline.test.ts).
+
+Полный suite 86/4111, strict typecheck и build180 прошли; известное
+предупреждение bundle >500 kB сохраняется. Browser-проверка частичная:
+desktop CSS1280×720 и mobile CSS390×843 дали по одному canvas; при reload
+ошибок не было, тестовый localStorage восстановлен. Полные paid-пути
+побед/операций и точный mobile CSS390×844 не приняты. Также не исполнена
+отдельная проверка CLI/browser parity всех профилей/границ; соответствующие
+unit tests остаются покрытием, не новым browser acceptance. Статус и следующий
+шаг см. в [`task-status.md`](../../../plans/tasks-2026-10-09/task-status.md).
+
 ## Н18: выполнен по решению пользователя; full browser paid-paths waived (2026-12-07)
 
 **Н18 закрыт по прямому решению пользователя с явным ограничением:**
@@ -28,8 +59,9 @@ Outcome вычисляется из state; save21/rules18/rulesSnapshot13, ст�
 проверил CSS1280×720 и390×844, policy round-trip save/reload/load, один canvas и
 отсутствие page errors. **Полные browser-прохождения оплаченных побед не
 проводились.** Пользователь явно разрешил закрыть Н18 без них; это ограничение
-не скрывать и сохранить для Н20/отдельной приёмки. Следующий допустимый этап —
-Н19; его текущий статус см. ниже.
+не скрывать и сохранять для Н20/отдельной приёмки. На момент закрытия Н18
+следующим этапом был Н19; его принятый результат см. ниже, текущая точка —
+частичный Н20 выше.
 
 ## Н19: принят 2026-12-07
 
@@ -50,11 +82,12 @@ Outcome вычисляется из state; save21/rules18/rulesSnapshot13, ст�
 save/reload/load с сохранением mission claim и operational state. На CSS390×844
 проверены мобильная вкладка кораблей, маршрутный quote и один canvas размером
 390×844. Это UI-smoke, не второй полный оплаченный цикл и не физический touch.
-Полная 54-run P=2 baseline-матрица и универсальный AI-баланс не проверялись.
+Полная 54-run P=2 baseline-матрица и универсальный AI-баланс не проверялись
+до Н20; текущую ограниченную матрицу см. выше.
 Детали: [контракт](../../../docs/CAMPAIGN_CONQUEST.md),
 [отчёт реализации](../../../reports/2026-12-06/05-n19-missions-supply.md),
 [интегрированная приёмка](../../../reports/2026-12-06/06-n19-integrated-browser-acceptance.md).
-Следующий этап — Н20.
+Н20 начат; текущий статус и оставшиеся критерии приведены выше.
 
 ## Историческая точка Н17.8: сводная приёмка Н17 (2026-12-07)
 
@@ -420,7 +453,7 @@ Toxic K6000/absolute12000, обычный рост/выпуск; корнево�
 - src/domain/shipDraft.ts — сравнение черновика с сохранённым снимком (кроме updatedAt/порядка слотов). ShipBuilderPanel хранит baseline после чтения/успешного save, новый проект dirty. ShipyardModal — один Phaser-modal на сцену, ESC отменяет, shutdown очищает; замена/меню защищены, испытания сохраняют черновик.
 - src/utils/ShipDesignManager.ts — библиотека v2, явная миграция шестислотовых v1 и поддерживаемых unversioned данных; ключи v1 сохраняются, повреждённый v2 не вызывает откат к старым данным.
 - docs/SHIP_DESIGN.md — новый путь проекта; SHIP_MODEL и часть VISUALIZATION описывают также legacy-пресеты.
-- [План2026-10-09](../../../plans/plan-2026-10-09.md) — актуальная дорожная карта: Н01–Н19 приняты; Н20 не начат. Н19 прошёл оплаченный desktop browser-путь и save/reload/load; mobile CSS390×844 — UI-smoke, не полный paid-cycle/physical touch. Для Н18 пользователь waived полную browser acceptance paid-побед, ограничение сохранено для Н20/отдельной проверки. Полной P=2 baseline-матрицы, universal balance, FPS/quota acceptance нет. Прежние планы сохраняют историю.
+- [План2026-10-09](../../../plans/plan-2026-10-09.md) — актуальная дорожная карта: Н01–Н19 приняты; Н20 частично выполняется. Ограниченная baseline15 матрица28: 28 timeout, 0 executor-error, 28 repeat/round-trip passed, 16 боёв/0 тактических timeout; см. `docs/CONQUEST_BASELINE.md`. Н19 прошёл оплаченный desktop browser-путь и save/reload/load; Н20 не закрыл paid-пути побед и полный browser matrix. Для Н18 пользователь waived полную browser acceptance paid-побед. Полная 54-run P=2 baseline-матрица, universal balance, FPS/quota acceptance не заявляются.
 - [Задания Н01–Н20 и Н05а](../../../plans/tasks-2026-10-09/README.md) сверены с кодом 2026-10-10; запускать с общим контрактом. Н05/Г04 — одна реализованная интеграция. Н06 требует Н04/Н05 и вводит вместимости; Н10 вводит runtime-среду отдельно от неизменной начальной карты, Н11 меняет её без изменения военных целей. В map нет линий по решению Д08: Н14 расширяет прямую метрику проектными speed/jump/fuel и обновляет обязательный CLI/browser generator/checker; Н17 принят на диапазон P=2..8; Н18 реализует цели победы; Н19 добавляет missions/supply и принят после browser acceptance. Н20 требует Н02/Н03/Н18/Н19 и транзитивно остальные этапы. Н03-runner не является скрытой предпосылкой независимых задач; обновляется только после принятого Н03. Граф 21 этапа согласован в заданиях/README/плане; это документальная проверка, не реализация будущих механик.
 - [Н05а — кампанийный конструктор](../../../plans/tasks-2026-10-09/n05a-campaign-shipyard.md) принят 2026-10-10: [контракт](../../../docs/CAMPAIGN_PROJECTS.md), [отчёт10](../../../reports/2026-10-10/10-n05a-campaign-shipyard.md). Root `Conquest.projects`:25 записей/сторона, отдельные монотонные ID1..1e9. Полные rights/expectedTurn/completed и draft/research gates, own-view; свободная верфь в демонстрациях, Production не читает общую библиотеку. Save6/rules3 с обязательным каталогом, baseline2 с фактическими codes; мирные session/run/match/save неизменны. `campaignProjects.test.ts`:18 регрессий; full3427/61, strict/build167 прошли через VS Code tasks. Browser1280×720/390×844: оба собственных проекта→оплаченный FIFO→deploy→перелёт→настоящий бой, actual save/reload на FIFO/в пути/после боя и полный next-command oracle. Save после правки, dirty-resize и mobile-overlap исправлены с тестами и browser-retest. Кнопочные события/scene-команды без инъекции state, отдельно mouse smoke; не полный mouse E2E/quota/FPS. Н12 требует Н08/Н05а и расширяет этот же путь.
 - Общий формат/checker/codec: `src/domain/galaxyMap.ts`; единственный pure generator: `src/domain/galaxyGenerator.ts`; CLI: `src/cli/generateGalaxy.ts`; browser wrapper: `src/utils/BrowserGalaxyGenerator.ts`. balanced-start-v4: CLI/browser P=2..8, по одному дому и двум ближайшим доступным пригодным целям на участника, максимум256 миров; JSON UTF-8 без byte cap. [Контракт генератора](../../../docs/GALAXY_GENERATOR.md).

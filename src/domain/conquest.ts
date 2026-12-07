@@ -643,7 +643,7 @@ export function getConquestView(input: unknown, faction: ParticipantId) {
       council: structuredClone(state.victory.council),
       eligibleCandidates: livingParticipants,
       canCastVote: livingParticipants.includes(side),
-      canConveneCouncil: state.victory.enabled.includes('diplomacy') && contactsEveryone &&
+      canConveneCouncil: livingParticipants.length >= 2 && state.victory.enabled.includes('diplomacy') && contactsEveryone &&
         state.victory.council.votes.every(vote => vote.status !== 'pending') && livingParticipants.includes(side)
     },
     terraforming: population.map(world => ({ systemId: world.systemId, quote: terraformAvailability(state, side, world.systemId) })),
@@ -1227,6 +1227,10 @@ export function executeConquestAction(input: unknown, payload: unknown, automate
         throw new ConquestRuleError('Исчерпан предел истории голосований', 'DIPLOMACY_VOTE_HISTORY_LIMIT');
       }
       const electorate = state.session.schedule.order.filter(participant => !isParticipantEliminated(state, participant));
+      if (electorate.length < 2) {
+        throw new ConquestRuleError('Для голосования нужны хотя бы два действующих участника',
+          'DIPLOMACY_VOTE_INELIGIBLE');
+      }
       if (!electorate.includes(command.candidate)) {
         throw new ConquestRuleError('Кандидат должен оставаться участником кампании', 'DIPLOMACY_VOTE_INELIGIBLE');
       }
