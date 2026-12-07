@@ -12,6 +12,7 @@ import { diagnosticTransit, workCommand as apply } from './fixtures/colonyWork';
 
 function diagnosticFrontier(side: ParticipantId, worldCount: 6 | 40 = 6) {
   const state = createBaselineStart({ ...baselineMatrix()[0], worldCount }).state;
+  state.victory.enabled = ['military'];
   state.session.schedule = side === 'player-01'
     ? { order: state.session.schedule.order, activeIndex: 0, turn: 1, revision: 0, round: 1 }
     : { order: state.session.schedule.order, activeIndex: 1, turn: 2, revision: 1, round: 1 };
@@ -189,13 +190,13 @@ describe('AI reconnaissance distinguishes detection from environment survey', ()
     expect(surveyed.session.treasuries['player-01']).toEqual({ credits: 9990, minerals: 4995 });
     expect(checkedPlan(surveyed, 'player-01')).toMatchObject({ kind: 'colonize', systemId: target, shipId: id });
     const completed = executeConquestAiTurn(surveyed, 'player-01', 1);
-    if (!completed.ok) throw new Error(completed.message);
+    if (!completed.ok) throw new Error(`${completed.code}: ${completed.message}`);
     expect(getConquestOutcome(completed.state)).toMatchObject({ status: 'completed', winner: 'player-01' });
-    expect(completed.state.session.schedule.turn).toBe(1);
-    expect(completed.state.session.treasuries['player-01']).toEqual({ credits: 9970, minerals: 4985 });
+    expect(completed.state.session.schedule.turn).toBe(3);
+    expect(completed.state.session.treasuries['player-01']).toEqual({ credits: 24334, minerals: 13273 });
     const traced = runBaseline(baselineMatrix()[0], { state: surveyed, turnsExecuted: 0 });
     expect(traced.status).toBe('completed');
-    expect(traced.turnsExecuted).toBe(0);
+    expect(traced.turnsExecuted).toBe(2);
     expect(traced.finalState).toEqual(completed.state);
   });
 

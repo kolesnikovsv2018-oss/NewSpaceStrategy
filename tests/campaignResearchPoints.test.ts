@@ -159,7 +159,8 @@ it('does not promise a research deadline at the turn limit or after campaign com
     state.surveys['player-01'][system.id] = state.environment[system.id];
     if (!system.exploredBy.includes('player-01')) system.exploredBy.push('player-01');
   }
-  expect(getConquestView(state, 'player-01').researchForecast.timing).toEqual({ status: 'unavailable', reason: 'campaign-completed' });
+  const completed = apply(state, { kind: 'endTurn' });
+  expect(getConquestView(completed, 'player-01').researchForecast.timing).toEqual({ status: 'unavailable', reason: 'campaign-completed' });
 });
 
 it('the actual bounded AI earns science, completes an opening and retains industrial output', () => {
@@ -185,12 +186,12 @@ it('the actual bounded AI earns science, completes an opening and retains indust
   expect(industrial).toBeGreaterThan(0);
 });
 
-it('checkpoints a real partially funded research before short games finish and accounts for all science', () => {
+it('checkpoints a real research opening before short games finish and accounts for all science', () => {
   const input = baselineMatrix().find(input => input.kind === 'paid' && input.worldCount === 6 && input.schedule === 'current-ai')!;
   const run = runBaseline({ ...input, maxTurns: 16 });
   expect(run.checkpoint?.turnsExecuted).toBe(4);
   const restored = decodeConquestSave(run.checkpoint!.json);
-  expect(Object.values(restored.research['player-01'].progress).some(value => value > 0)).toBe(true);
+  expect(restored.research['player-01'].completed).toContain('engineering');
   expect(verifyBaseline(run)).toEqual({ repeat: 'passed', roundTrip: 'passed' });
   for (const metric of Object.values(run.metrics)) {
     expect(metric.researchPoints).toBe(metric.researchSpent + metric.researchReserve + metric.researchOverflow);

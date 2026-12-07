@@ -11,6 +11,8 @@ import type { ShipDesign } from './shipDesign';
 import type { EnvironmentState } from './worldEnvironment';
 import type { RulesEffect } from './campaignRules';
 import { MAX_PARTICIPANTS } from './galaxyMap';
+import { SCIENCE_VICTORY_PROJECT_COST, SCIENCE_VICTORY_PROJECT_DEADLINE,
+  SCIENCE_VICTORY_PROJECT_PRODUCTION } from './campaignVictory';
 
 const amountSchema = z.number().int().min(0).max(1_000_000_000);
 
@@ -24,7 +26,7 @@ export type Workforce = z.infer<typeof workforceSchema>;
 const reserveAmountSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const reserveSchema = z.object({ research: reserveAmountSchema, culture: reserveAmountSchema }).strict();
 
-function makeOutputSchemas<Side extends z.ZodType<string>>(sideSchema: Side, arrayLimit: number) {
+function makeOutputSchemas<Side extends z.ZodType<string>>(sideSchema: Side, arrayLimit: number, supportsScienceVictory = false) {
   const productionOrderSchema = z.object({
     id: orderIdSchema,
     factionId: sideSchema,
@@ -51,8 +53,18 @@ function makeOutputSchemas<Side extends z.ZodType<string>>(sideSchema: Side, arr
   const colonyProjectSchema = z.discriminatedUnion('kind', [
     z.object({ ...workFields, kind: z.literal('terraform'), source: z.literal('toxic'), target: z.literal('habitable') }).strict(),
     z.object({ ...workFields, kind: z.literal('refit'), shipId: orderIdSchema, design: flightDesignSchema }).strict(),
-    z.object({ ...workFields, kind: z.literal('building'), buildingId: ruleIdentifierSchema }).strict()
-  ]).refine(project => project.productionProgress < project.productionCost, 'Проект уже завершён');
+    z.object({ ...workFields, kind: z.literal('building'), buildingId: ruleIdentifierSchema }).strict(),
+    z.object({ ...workFields, kind: z.literal('science-victory'),
+      deadlineRemaining: z.number().int().min(1).max(SCIENCE_VICTORY_PROJECT_DEADLINE) }).strict()
+  ]).superRefine((project, context) => {
+    if (project.productionProgress >= project.productionCost ||
+      project.kind === 'science-victory' && (!supportsScienceVictory ||
+        project.cost.credits !== SCIENCE_VICTORY_PROJECT_COST.credits ||
+        project.cost.minerals !== SCIENCE_VICTORY_PROJECT_COST.minerals ||
+        project.productionCost !== SCIENCE_VICTORY_PROJECT_PRODUCTION)) {
+      context.addIssue({ code: z.ZodIssueCode.custom, message: 'Проект нарушает текущую политику FIFO' });
+    }
+  });
   const productionSchema = z.object({
     orders: z.array(productionOrderSchema).max(arrayLimit),
     completed: z.array(completedProductionSchema).max(arrayLimit)
@@ -86,7 +98,7 @@ export type ColonyProductionOrder = z.infer<typeof peaceOutput.productionOrderSc
 export type ColonyCompletedProduction = z.infer<typeof peaceOutput.completedProductionSchema>;
 
 /** Н17.2: записи работ военной кампании адресуются участнику `player-NN`. */
-const conquestOutput = makeOutputSchemas(participantIdSchema, MAX_PRODUCTION_RECORDS * MAX_PARTICIPANTS);
+const conquestOutput = makeOutputSchemas(participantIdSchema, MAX_PRODUCTION_RECORDS * MAX_PARTICIPANTS, true);
 export const conquestColonyProjectSchema = conquestOutput.colonyProjectSchema;
 export type ConquestColonyProject = z.infer<typeof conquestColonyProjectSchema>;
 export type ConquestColonyProductionOrder = z.infer<typeof conquestOutput.productionOrderSchema>;
@@ -177,7 +189,8 @@ type CoreWork = {
   cost: Treasury; productionCost: number; productionProgress: number;
 } & ({ kind: 'terraform'; source: 'toxic'; target: 'habitable' } |
   { kind: 'refit'; shipId: number; design: ShipDesign } |
-  { kind: 'building'; buildingId: string });
+  { kind: 'building'; buildingId: string } |
+  { kind: 'science-victory'; deadlineRemaining: number });
 type OutputCore = {
   assignments: Record<string, Workforce>;
   reserves: Record<string, { research: number; culture: number }>;
@@ -348,7 +361,7 @@ export interface ConquestColonyOutputForecast extends ColonyOutputForecastBase {
 function getColonyOutputForecastCore(galaxy: GalaxySystemsView, population: PopulationState, output: OutputCore,
   faction: string, rules: ColonyOutputRules, shipCount: number, effects: readonly RulesEffect[],
   environment: EnvironmentState | undefined, buildings: readonly BuildingDefinition[],
-  treasury: Treasury | undefined): ColonyOutputForecastBase & { factionId: string } {
+  treasury: Treasury | undefined, blockedProjectIds: ReadonlySet<number>): ColonyOutputForecastBase & { factionId: string } {
   const colonies = galaxy.systems.filter(system => system.ownerId === faction && population[system.id]);
   const totalPopulation = colonies.reduce((sum, system) => sum + population[system.id].population, 0);
   const income = { credits: totalPopulation * rules.creditsPerPopulation, minerals: totalPopulation * rules.mineralsPerPopulation };
@@ -397,7 +410,12 @@ function getColonyOutputForecastCore(galaxy: GalaxySystemsView, population: Popu
     const culture = calculateColonyValue(rules.pointsPerWorker, workforce.culture, 'culture-output', worldType,
       effects, undefined, buildingOutput('culture-output'));
     const productionPoints = production.total;
-    const nextProgress = head ? Math.min(head.productionCost, head.productionProgress + productionPoints) : undefined;
+    const workProject = head && output.projects.find(project => project.id === head.id);
+    const victoryProjectPaused = workProject?.kind === 'science-victory' &&
+      (blockedProjectIds.has(workProject.id) || !buildingRows.some(building =>
+        building.buildingId === 'science-lab' && building.active));
+    const nextProgress = head ? Math.min(head.productionCost,
+      head.productionProgress + (victoryProjectPaused ? 0 : productionPoints)) : undefined;
     return {
       systemId: system.id,
       workers: { ...workforce, unassigned: population[system.id].population - totalAssigned },
@@ -409,7 +427,7 @@ function getColonyOutputForecastCore(galaxy: GalaxySystemsView, population: Popu
       ...(head ? { orderId: head.id, productionProgress: head.productionProgress, productionCost: head.productionCost,
         remainingOwnTurns: productionPoints === 0 ? null :
           Math.ceil((head.productionCost - head.productionProgress) / productionPoints) } : {}),
-      productionStatus: !head ? 'idle' as const : productionPoints === 0 ? 'paused' as const
+      productionStatus: !head ? 'idle' as const : victoryProjectPaused || productionPoints === 0 ? 'paused' as const
         : nextProgress === head.productionCost ? 'completes' as const : 'progressing' as const
     };
   });
@@ -432,18 +450,19 @@ export function getColonyOutputForecast(galaxy: CampaignState, population: Popul
   const faction = factionIdSchema.parse(factionInput);
   const output = colonyOutputStateSchema.parse(outputInput);
   return getColonyOutputForecastCore(galaxy, population, output, faction, rules, shipCount, effects,
-    environment, buildings, treasury) as ColonyOutputForecast;
+    environment, buildings, treasury, new Set()) as ColonyOutputForecast;
 }
 
 /** Н17.2: прогноз работ военной кампании для участника по participant IDs. */
 export function getConquestColonyOutputForecast(galaxy: ConquestGalaxyState, population: PopulationState,
   outputInput: unknown, participantInput: unknown, rules: ColonyOutputRules, shipCount: number,
   effects: readonly RulesEffect[] = [], environment?: EnvironmentState,
-  buildings: readonly BuildingDefinition[] = [], treasury?: Treasury): ConquestColonyOutputForecast {
+  buildings: readonly BuildingDefinition[] = [], treasury?: Treasury,
+  blockedProjectIds: readonly number[] = []): ConquestColonyOutputForecast {
   const faction = participantIdSchema.parse(participantInput);
   const output = conquestColonyOutputStateSchema.parse(outputInput);
   return getColonyOutputForecastCore(galaxy, population, output, faction, rules, shipCount, effects,
-    environment, buildings, treasury) as ConquestColonyOutputForecast;
+    environment, buildings, treasury, new Set(blockedProjectIds)) as ConquestColonyOutputForecast;
 }
 
 export function calculateColonyEndTurnBudget(treasury: Treasury, forecast: ColonyOutputForecastBase): EconomyCalculation {
@@ -511,7 +530,8 @@ export function advanceColonyOutput(input: unknown, galaxy: CampaignState, popul
 /** Н17.2: шаг работ военной кампании для участника по participant IDs. */
 export function advanceConquestColonyOutput(input: unknown, galaxy: ConquestGalaxyState, population: PopulationState,
   faction: ParticipantId, rules: ColonyOutputRules, shipCount: number, effects: readonly RulesEffect[] = [],
-  environment?: EnvironmentState, buildings: readonly BuildingDefinition[] = [], treasury?: Treasury): {
+  environment?: EnvironmentState, buildings: readonly BuildingDefinition[] = [], treasury?: Treasury,
+  blockedProjectIds: readonly number[] = []): {
     state: ConquestColonyOutputState;
     forecast: ConquestColonyOutputForecast;
     completedIds: number[];
@@ -519,15 +539,20 @@ export function advanceConquestColonyOutput(input: unknown, galaxy: ConquestGala
   } {
   const state = conquestColonyOutputStateSchema.parse(input);
   const forecast = getConquestColonyOutputForecast(galaxy, population, state, faction, rules, shipCount, effects,
-    environment, buildings, treasury);
+    environment, buildings, treasury, blockedProjectIds);
   const completedIds: number[] = [];
   const completedProjects: ConquestColonyProject[] = [];
   for (const row of forecast.production) {
     const project = state.projects.find(item => item.id === row.orderId);
     if (project) {
+      if (row.productionStatus === 'paused') continue;
       const progress = Math.min(project.productionCost, project.productionProgress + row.productionPoints);
       if (progress === project.productionCost) {
         completedProjects.push(structuredClone(project));
+        if (project.kind === 'science-victory') {
+          project.productionProgress = project.productionCost - 1;
+          continue;
+        }
         state.projects = state.projects.filter(item => item.id !== project.id);
         if (project.kind === 'building') {
           const levels = state.buildings[project.systemId] ?? [];

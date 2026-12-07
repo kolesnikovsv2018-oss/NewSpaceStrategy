@@ -38,11 +38,17 @@ import { isWorldInRange, getTravelCapabilities, STRATEGIC_TRAVEL_POLICY } from '
 import { createColonizerDesign } from './civilianPresets';
 import { environmentStateSchema, getEnvironmentType, type EnvironmentState } from './worldEnvironment';
 import { conquestControlSchema } from './campaignControl';
+import { castVictoryBallot, conquestVictorySchema, createConquestVictory, getInitialMilitaryTargets,
+  isParticipantEliminated, resolveVictoryVotes, SCIENCE_VICTORY_MILESTONES,
+  SCIENCE_VICTORY_PROJECT_COST, SCIENCE_VICTORY_PROJECT_DEADLINE, SCIENCE_VICTORY_PROJECT_PRODUCTION,
+  startVictoryVote, victoryBallotSchema, type VictoryObjective } from './campaignVictory';
+export { conquestVictorySchema } from './campaignVictory';
 export { conquestControlSchema, getConquestControllerKind, type ConquestControl } from './campaignControl';
 
-export const conquestVictorySchema = z.object({ kind: z.literal('all-planets-v1') }).strict();
 export const conquestBattlePolicySchema = z.enum(['campaign-v1', 'campaign-v2']);
-export type ConquestOutcome = { status: 'ongoing' } | { status: 'completed'; winner: ParticipantId; reason: 'all-planets' };
+export type ConquestOutcome = { status: 'ongoing' } |
+  { status: 'completed'; winner: ParticipantId; reason: 'military-targets' | 'science-final-project' | 'diplomatic-council' | 'multiple-goals' } |
+  { status: 'draw'; winners: ParticipantId[]; reason: 'simultaneous-victories' };
 export interface WorkforceAdjustment {
   systemId: SystemId;
   populationBefore: number;
@@ -110,6 +116,8 @@ export const conquestSchema = z.object({
   const worlds = state.session.galaxy.systems;
   const refs = getCampaignParticipants(state.session.galaxy);
   const participants = refs.map(participant => participant.id);
+  const completionTurnIsCurrent = (turn: number) => turn < state.session.schedule.turn &&
+    state.session.schedule.turn - turn <= state.session.schedule.order.length;
   const sameKeys = (record: Record<string, unknown>) =>
     Object.keys(record).sort().join('\n') === [...participants].sort().join('\n');
   const expectedPairs = participants.flatMap((first, index) =>
@@ -126,6 +134,34 @@ export const conquestSchema = z.object({
   if (state.participants.length !== refs.length || state.participants.some((metadata, index) =>
     metadata.id !== participants[index] || metadata.name !== refs[index].name ||
     metadata.color !== getParticipantColor(index))) { fail(); return; }
+  const initialTargets = getInitialMilitaryTargets(state.session.galaxy);
+  if (state.victory.militaryTargets.length !== initialTargets.length ||
+    state.victory.militaryTargets.some((systemId, index) => systemId !== initialTargets[index]) ||
+    state.victory.enabled.includes('science') &&
+      SCIENCE_VICTORY_MILESTONES.some(id => !state.researchTree.nodes.some(node => node.id === id)) ||
+    state.victory.militaryAchievements.some(achievement => !participants.includes(achievement.factionId) ||
+      !state.victory.enabled.includes('military') || !completionTurnIsCurrent(achievement.completedTurn) ||
+      !state.victory.militaryTargets.every(systemId =>
+        worlds.find(system => system.id === systemId)?.ownerId === achievement.factionId)) ||
+    state.victory.completedArchives.some(archive => !participants.includes(archive.factionId) ||
+      archive.projectId > state.session.production.lastOrderId ||
+      !completionTurnIsCurrent(archive.completedTurn) ||
+      !worlds.some(system => system.id === archive.systemId) ||
+      !SCIENCE_VICTORY_MILESTONES.every(id => state.research[archive.factionId].completed.includes(id) &&
+        state.researchJournal[archive.factionId][id] !== undefined)) ||
+    new Set(state.victory.militaryAchievements.map(achievement => achievement.factionId)).size !==
+      state.victory.militaryAchievements.length ||
+    new Set(state.victory.completedArchives.map(archive => archive.factionId)).size !== state.victory.completedArchives.length) {
+    fail(); return;
+  }
+  for (const vote of state.victory.council.votes) {
+    if (!participants.includes(vote.convenor) || !participants.includes(vote.candidate) ||
+      vote.electorate.some(participant => !participants.includes(participant)) ||
+      vote.createdTurn > state.session.schedule.turn ||
+      vote.deadlineTurn !== vote.createdTurn + state.session.schedule.order.length ||
+      vote.status === 'pending' && vote.deadlineTurn <= state.session.schedule.turn ||
+      vote.resolvedTurn !== undefined && vote.resolvedTurn >= state.session.schedule.turn) fail();
+  }
   if (state.control.mode === 'campaign' && !participants.includes(state.control.human)) { fail(); return; }
   if (Object.keys(state.environment).length !== worlds.length ||
     worlds.some(world => !Object.prototype.hasOwnProperty.call(state.environment, world.id))) { fail(); return; }
@@ -190,6 +226,13 @@ export const conquestSchema = z.object({
         !state.research[project.factionId].completed.includes(def.unlockResearchId)) fail();
       continue;
     }
+    if (project.kind === 'science-victory') {
+      if (!state.victory.enabled.includes('science') ||
+        state.victory.completedArchives.some(archive => archive.factionId === project.factionId) ||
+        state.colonyOutput.projects.some(other => other.kind === 'science-victory' &&
+          other.factionId === project.factionId && other.id !== project.id)) fail();
+      continue;
+    }
     const rule = state.rules.terraforming;
     if (!Object.prototype.hasOwnProperty.call(state.environment, project.systemId)) { fail(); continue; }
     if (terraformed.has(project.systemId) || state.population[project.systemId]?.population === 0 ||
@@ -224,6 +267,10 @@ export const conquestSchema = z.object({
 });
 export type Conquest = z.infer<typeof conquestSchema>;
 export type ConquestErrorCode = SessionErrorCode | ProjectErrorCode | FoundingErrorCode | 'CONTROLLER_FORBIDDEN' | 'CAMPAIGN_COMPLETED' | 'RULE_REJECTED' | 'COLONIZER_REQUIRED' |
+  'SCIENCE_MILESTONES_REQUIRED' | 'SCIENCE_LAB_REQUIRED' | 'DIPLOMACY_VOTE_PENDING' | 'DIPLOMACY_VOTE_ID_LIMIT' |
+  'DIPLOMACY_VOTE_HISTORY_LIMIT' | 'DIPLOMACY_VOTE_NO_TIME' |
+  'DIPLOMACY_VOTE_INELIGIBLE' | 'DIPLOMACY_VOTE_NO_CONTACT' | 'DIPLOMACY_VOTE_NOT_FOUND' |
+  'DIPLOMACY_VOTE_NOT_PENDING' | 'DIPLOMACY_VOTE_DUPLICATE' |
   'NOT_SURVEYED' | 'ALREADY_SURVEYED' | 'ADAPTATION_REQUIRED' | 'DIPLOMACY_NO_CONTACT' | 'DIPLOMACY_PENDING_LIMIT' |
   'DIPLOMACY_EXCHANGE_EMPTY' | 'DIPLOMACY_EXCHANGE_LIMIT' | 'DIPLOMACY_INSUFFICIENT_TREASURY' | 'DIPLOMACY_WAR_STATE' |
   'DIPLOMACY_PEACE_STATE' | 'DIPLOMACY_PROPOSAL_NOT_FOUND' | 'DIPLOMACY_NOT_RECIPIENT' | 'DIPLOMACY_NOT_AUTHOR' |
@@ -259,6 +306,7 @@ export const conquestCommandSchema = z.union([
   z.object({ ...fields, kind: z.literal('startTerraform'), systemId: systemIdSchema }).strict(),
   z.object({ ...fields, kind: z.literal('startBuilding'), systemId: systemIdSchema,
     buildingId: ruleIdentifierSchema }).strict(),
+  z.object({ ...fields, kind: z.literal('startScienceProject'), systemId: systemIdSchema }).strict(),
   z.object({ ...fields, kind: z.literal('demolishBuilding'), systemId: systemIdSchema,
     buildingId: ruleIdentifierSchema }).strict(),
   z.object({ ...fields, kind: z.literal('cancelColonyProject'), systemId: systemIdSchema,
@@ -280,7 +328,10 @@ export const conquestCommandSchema = z.union([
     proposalId: z.number().int().min(1).max(DIPLOMACY_PROPOSAL_ID_LIMIT) }).strict(),
   z.object({ ...fields, kind: z.literal('withdrawDiplomacy'), counterpart: participantIdSchema,
     proposalId: z.number().int().min(1).max(DIPLOMACY_PROPOSAL_ID_LIMIT) }).strict(),
-  z.object({ ...fields, kind: z.literal('declareWar'), counterpart: participantIdSchema }).strict()
+  z.object({ ...fields, kind: z.literal('declareWar'), counterpart: participantIdSchema }).strict(),
+  z.object({ ...fields, kind: z.literal('startVictoryVote'), candidate: participantIdSchema }).strict(),
+  z.object({ ...fields, kind: z.literal('castVictoryVote'), voteId: z.number().int().min(1).max(10_000),
+    ballot: victoryBallotSchema }).strict()
 ]);
 export type ConquestCommand = z.infer<typeof conquestCommandSchema>;
 
@@ -331,12 +382,31 @@ function buildingAvailability(state: Conquest, faction: ParticipantId, systemId:
   return { ok: true as const, def: structuredClone(def) };
 }
 
+function hasScienceMilestones(state: Conquest, faction: ParticipantId): boolean {
+  return SCIENCE_VICTORY_MILESTONES.every(id => state.research[faction].completed.includes(id));
+}
+
+function blockedScienceProjectIds(state: Conquest): number[] {
+  return state.colonyOutput.projects.filter(project => project.kind === 'science-victory' &&
+    !hasScienceMilestones(state, project.factionId)).map(project => project.id);
+}
+
+function isScienceLabActive(state: Conquest, faction: ParticipantId, systemId: SystemId): boolean {
+  const forecast = getConquestColonyOutputForecast(state.session.galaxy, state.population, state.colonyOutput,
+    faction, state.rules.colonyOutput, state.session.ships.filter(ship => ship.factionId === faction).length,
+    getCompletedColonyEffects(state.researchTree, state.research[faction], state.rules), state.environment,
+    state.rules.buildings, state.session.treasuries[faction], blockedScienceProjectIds(state));
+  return !!forecast.production.find(row => row.systemId === systemId)?.buildings.some(building =>
+    building.buildingId === 'science-lab' && building.active);
+}
+
 class ConquestRuleError extends Error {
   constructor(message: string, readonly code: ConquestErrorCode = 'RULE_REJECTED') { super(message); }
 }
 
 /** Н17.2: `createConquest` создаёт казны, знания, исследования, каталоги и стартовые корабли для всех участников карты. */
-export function createConquest(control: unknown = { mode: 'local' }, tree: unknown = getDefaultResearchTree(), seed = 1, map?: GalaxyMap): Conquest {
+export function createConquest(control: unknown = { mode: 'local' }, tree: unknown = getDefaultResearchTree(), seed = 1,
+  map?: GalaxyMap, enabledVictoryGoals: readonly VictoryObjective[] = ['science', 'diplomacy', 'military']): Conquest {
   const session = createConquestSession(map), rules = createDefaultRulesSnapshot(), researchTree = researchTreeSchema.parse(tree);
   const participants = getCampaignParticipants(session.galaxy);
   const population = createPopulation(session.galaxy, rules.population);
@@ -356,7 +426,8 @@ export function createConquest(control: unknown = { mode: 'local' }, tree: unkno
     effect.kind === 'colony-effect' ? [effect.effectId] : [])));
   rules.effects = rules.effects.filter(effect => isColonyEffect(effect) && references.has(effect.id));
   rules.treeId = researchTree.id;
-  return conquestSchema.parse({ scenario: 'conquest-v1', victory: { kind: 'all-planets-v1' }, control,
+  return conquestSchema.parse({ scenario: 'conquest-v1', victory: createConquestVictory(
+    getInitialMilitaryTargets(session.galaxy), enabledVictoryGoals), control,
     encounterPolicy: 'conquest-encounters-v2', battlePolicy: 'campaign-v2', tacticalRules: 'design-combat-v1',
     participants: participants.map((participant, index) => ({ id: participant.id, name: participant.name, color: getParticipantColor(index) })),
     session, rules, population, environment, surveys,
@@ -369,12 +440,34 @@ export function createConquest(control: unknown = { mode: 'local' }, tree: unkno
 }
 
 export function getConquestOutcome(state: Conquest): ConquestOutcome {
-  const planets = getGalaxyDefinition(state.session.galaxy).systems.filter(system => system.habitable);
-  for (const { id: winner } of getCampaignParticipants(state.session.galaxy)) if (planets.every(planet =>
-    state.session.galaxy.systems.find(system => system.id === planet.id)?.ownerId === winner)) {
-    return { status: 'completed', winner, reason: 'all-planets' };
+  const candidates = new Map<ParticipantId,
+    Set<'military-targets' | 'science-final-project' | 'diplomatic-council'>>();
+  const add = (winner: ParticipantId, reason: 'military-targets' | 'science-final-project' | 'diplomatic-council') => {
+    const reasons = candidates.get(winner) ?? new Set();
+    reasons.add(reason); candidates.set(winner, reasons);
+  };
+  if (state.victory.enabled.includes('military')) for (const achievement of state.victory.militaryAchievements) {
+    add(achievement.factionId, 'military-targets');
   }
-  return { status: 'ongoing' };
+  if (state.victory.enabled.includes('science')) {
+    for (const { id: participant } of getCampaignParticipants(state.session.galaxy)) {
+      if (SCIENCE_VICTORY_MILESTONES.every(id => state.research[participant].completed.includes(id)) &&
+        state.victory.completedArchives.some(archive => archive.factionId === participant)) {
+        add(participant, 'science-final-project');
+      }
+    }
+  }
+  if (state.victory.enabled.includes('diplomacy')) {
+    for (const vote of state.victory.council.votes) if (vote.status === 'passed') {
+      add(vote.candidate, 'diplomatic-council');
+    }
+  }
+  if (!candidates.size) return { status: 'ongoing' };
+  const winners = getCampaignParticipants(state.session.galaxy).map(participant => participant.id)
+    .filter(participant => candidates.has(participant));
+  if (winners.length > 1) return { status: 'draw', winners, reason: 'simultaneous-victories' };
+  const reasons = candidates.get(winners[0])!;
+  return { status: 'completed', winner: winners[0], reason: reasons.size > 1 ? 'multiple-goals' : [...reasons][0] };
 }
 
 export function visibleConquestSystems(state: Conquest, faction: ParticipantId): Set<SystemId> {
@@ -426,7 +519,7 @@ export function getConquestView(input: unknown, faction: ParticipantId) {
   const effects = getCompletedColonyEffects(state.researchTree, state.research[side], state.rules);
   const outputForecast = getConquestColonyOutputForecast(state.session.galaxy, state.population, state.colonyOutput, side,
     state.rules.colonyOutput, state.session.ships.filter(ship => ship.factionId === side).length, effects, state.environment,
-    state.rules.buildings, state.session.treasuries[side]);
+    state.rules.buildings, state.session.treasuries[side], blockedScienceProjectIds(state));
   const researchForecast = forecastResearch(state, side, outputForecast);
   view.income = { credits: outputForecast.income.credits, minerals: outputForecast.income.minerals + mined };
   const baseBudget = state.session.schedule.turn === MAX_TURN ? { ok: false as const, code: 'TURN_LIMIT' as const }
@@ -457,6 +550,13 @@ export function getConquestView(input: unknown, faction: ParticipantId) {
   }));
   const colonization = view.galaxy.systems.filter(system => system.visibility === 'explored' && !system.ownerId)
     .map(system => ({ systemId: system.id, quote: colonizationAvailability(state, side, system.id, visible) }));
+  const scienceProject = state.colonyOutput.projects.find((project): project is Extract<
+    (typeof state.colonyOutput.projects)[number], { kind: 'science-victory' }> =>
+    project.kind === 'science-victory' && project.factionId === side);
+  const livingParticipants = getCampaignParticipants(state.session.galaxy).map(participant => participant.id)
+    .filter(participant => !isParticipantEliminated(state, participant));
+  const contactsEveryone = livingParticipants.every(participant => participant === side ||
+    state.diplomacy.pairs[diplomacyPairKey(side, participant)].contact[side] !== null);
   const { lanes: _lanes, ...galaxy } = view.galaxy;
   return { ...view, galaxy, strategicRange: getStrategicRange(state.research[side], state.researchTree, state.rules), production: {
     orders: structuredClone(state.colonyOutput.production.orders.filter(record => record.factionId === side)),
@@ -468,6 +568,30 @@ export function getConquestView(input: unknown, faction: ParticipantId) {
       reserveCaps: { research: outputForecast.reserves.research.cap, culture: outputForecast.reserves.culture.cap },
       forecast: outputForecast, rules: state.rules.colonyOutput },
     workProjects: structuredClone(state.colonyOutput.projects.filter(project => project.factionId === side)),
+    victory: {
+      enabled: [...state.victory.enabled],
+      policies: { ...state.victory.policies },
+      military: {
+        targets: [...state.victory.militaryTargets],
+        controlled: state.victory.militaryTargets.filter(systemId =>
+          state.session.galaxy.systems.find(system => system.id === systemId)?.ownerId === side).length
+      },
+      science: {
+        milestones: SCIENCE_VICTORY_MILESTONES.map(technologyId => ({
+          technologyId, completed: state.research[side].completed.includes(technologyId)
+        })),
+        project: scienceProject ? structuredClone(scienceProject) : undefined,
+        completed: state.victory.completedArchives.some(archive => archive.factionId === side)
+      },
+      publicProjects: state.colonyOutput.projects.filter(project => project.kind === 'science-victory')
+        .map(project => ({ factionId: project.factionId, systemId: project.systemId })),
+      completedArchives: structuredClone(state.victory.completedArchives.filter(archive => archive.factionId === side)),
+      council: structuredClone(state.victory.council),
+      eligibleCandidates: livingParticipants,
+      canCastVote: livingParticipants.includes(side),
+      canConveneCouncil: state.victory.enabled.includes('diplomacy') && contactsEveryone &&
+        state.victory.council.votes.every(vote => vote.status !== 'pending') && livingParticipants.includes(side)
+    },
     terraforming: population.map(world => ({ systemId: world.systemId, quote: terraformAvailability(state, side, world.systemId) })),
     population, colonization, foundingCost: { ...state.rules.population.foundingCost },
     knownSystems: state.session.galaxy.systems.filter(system => system.exploredBy.includes(side)).map(system => system.id),
@@ -610,7 +734,11 @@ function settleEncounters(state: Conquest, turn: number): BattleFrame[] | undefi
       if (previousOwner !== owner) {
         const relation = getDiplomacyPair(state.diplomacy, owner, previousOwner);
         if (!relation.war) declareWarByCapture(relation, owner, state.rules.diplomacy);
-        state.colonyOutput.projects = state.colonyOutput.projects.filter(project => project.systemId !== system.id);
+        state.colonyOutput.projects = state.colonyOutput.projects.flatMap(project => {
+          if (project.systemId !== system.id) return [project];
+          if (project.kind === 'science-victory') return [{ ...project, factionId: owner }];
+          return project.factionId === owner ? [project] : [];
+        });
         state.colonyOutput.assignments[system.id] = emptyWorkforce();
         state.colonyOutput.production.orders = state.colonyOutput.production.orders
           .filter(record => record.systemId !== system.id || record.factionId === owner);
@@ -804,6 +932,39 @@ export function executeConquestAction(input: unknown, payload: unknown, automate
           ? levels.filter(item => item.buildingId !== command.buildingId)
           : levels.map(item => item.buildingId === command.buildingId ? { ...item, level: nextLevel } : item);
       }
+    } else if (command.kind === 'startScienceProject') {
+      if (!state.victory.enabled.includes('science')) {
+        throw new ConquestRuleError('Научная цель не включена в этой партии', 'RULE_REJECTED');
+      }
+      if (!hasScienceMilestones(state, faction)) {
+        throw new ConquestRuleError('Не завершены научные рубежи финального проекта', 'SCIENCE_MILESTONES_REQUIRED');
+      }
+      if (state.session.galaxy.systems.find(world => world.id === command.systemId)?.ownerId !== faction) {
+        throw new ConquestRuleError('Нужна собственная колония', 'NOT_OWN_COLONY');
+      }
+      if (!isScienceLabActive(state, faction, command.systemId)) {
+        throw new ConquestRuleError('Для запуска нужен действующий научный центр в выбранной колонии', 'SCIENCE_LAB_REQUIRED');
+      }
+      if (state.victory.completedArchives.some(archive => archive.factionId === faction) ||
+        state.colonyOutput.projects.some(project => project.kind === 'science-victory' && project.factionId === faction)) {
+        throw new ConquestRuleError('Финальный научный проект уже запущен или завершён');
+      }
+      if (colonyWorkQueue(state.colonyOutput, command.systemId).length >= 3) {
+        throw new ConquestRuleError('Общая очередь колонии заполнена', 'QUEUE_FULL');
+      }
+      if ([...state.colonyOutput.projects, ...state.colonyOutput.production.orders,
+        ...state.colonyOutput.production.completed].filter(item => item.factionId === faction).length >= 100) {
+        throw new ConquestRuleError('Достигнут предел производственных записей стороны', 'PRODUCTION_LIMIT');
+      }
+      if (state.session.production.lastOrderId === MAX_ORDER_ID) {
+        throw new ConquestRuleError('Достигнут предел идентификаторов заказов', 'ORDER_ID_LIMIT');
+      }
+      debit(state, faction, SCIENCE_VICTORY_PROJECT_COST.credits, SCIENCE_VICTORY_PROJECT_COST.minerals,
+        'INSUFFICIENT_RESOURCES');
+      state.colonyOutput.projects.push({ kind: 'science-victory',
+        id: ++state.session.production.lastOrderId, factionId: faction, systemId: command.systemId,
+        cost: { ...SCIENCE_VICTORY_PROJECT_COST }, productionCost: SCIENCE_VICTORY_PROJECT_PRODUCTION,
+        productionProgress: 0, deadlineRemaining: SCIENCE_VICTORY_PROJECT_DEADLINE });
     } else if (command.kind === 'createProject'  || command.kind === 'copyProject' || command.kind === 'renameProject' ||
       command.kind === 'replaceProject' || command.kind === 'deleteProject') {
       if ((command.kind === 'createProject' || command.kind === 'replaceProject') &&
@@ -884,6 +1045,54 @@ export function executeConquestAction(input: unknown, payload: unknown, automate
         throw new ConquestRuleError('Проект требует неоткрытые технологии или полётную готовность', 'INVALID_DESIGN');
       }
       runColonyProductionCommand(state, command);
+    } else if (command.kind === 'startVictoryVote') {
+      if (!state.victory.enabled.includes('diplomacy')) {
+        throw new ConquestRuleError('Дипломатическая цель не включена в этой партии', 'RULE_REJECTED');
+      }
+      if (state.victory.council.votes.some(vote => vote.status === 'pending')) {
+        throw new ConquestRuleError('Уже проводится голосование совета', 'DIPLOMACY_VOTE_PENDING');
+      }
+      if (state.victory.council.nextVoteId === 10_000) {
+        throw new ConquestRuleError('Исчерпан предел голосований', 'DIPLOMACY_VOTE_ID_LIMIT');
+      }
+      if (state.victory.council.votes.length >= 32) {
+        throw new ConquestRuleError('Исчерпан предел истории голосований', 'DIPLOMACY_VOTE_HISTORY_LIMIT');
+      }
+      const electorate = state.session.schedule.order.filter(participant => !isParticipantEliminated(state, participant));
+      if (!electorate.includes(command.candidate)) {
+        throw new ConquestRuleError('Кандидат должен оставаться участником кампании', 'DIPLOMACY_VOTE_INELIGIBLE');
+      }
+      if (electorate.some(other => other !== faction &&
+        state.diplomacy.pairs[diplomacyPairKey(faction, other)].contact[faction] === null)) {
+        throw new ConquestRuleError('Для созыва совета нужен контакт со всеми действующими участниками',
+          'DIPLOMACY_VOTE_NO_CONTACT');
+      }
+      try {
+        startVictoryVote(state.victory, faction, command.candidate, electorate, state.session.schedule.turn,
+          state.session.schedule.order.length);
+      } catch (error) {
+        const code = error instanceof Error ? error.message : 'RULE_REJECTED';
+        throw new ConquestRuleError(code === 'DIPLOMACY_VOTE_NO_TIME'
+          ? 'Недостаточно ходов для полного круга голосования' : 'Голосование не может быть начато',
+        code === 'DIPLOMACY_VOTE_NO_TIME' ? 'DIPLOMACY_VOTE_NO_TIME' :
+          code === 'DIPLOMACY_VOTE_PENDING' ? 'DIPLOMACY_VOTE_PENDING' :
+            code === 'DIPLOMACY_VOTE_ID_LIMIT' ? 'DIPLOMACY_VOTE_ID_LIMIT' :
+              code === 'DIPLOMACY_VOTE_INELIGIBLE' ? 'DIPLOMACY_VOTE_INELIGIBLE' : 'RULE_REJECTED');
+      }
+    } else if (command.kind === 'castVictoryVote') {
+      if (!state.victory.enabled.includes('diplomacy')) {
+        throw new ConquestRuleError('Дипломатическая цель не включена в этой партии', 'RULE_REJECTED');
+      }
+      const vote = state.victory.council.votes.find(item => item.id === command.voteId);
+      if (!vote) throw new ConquestRuleError('Голосование не найдено', 'DIPLOMACY_VOTE_NOT_FOUND');
+      if (vote.status !== 'pending') throw new ConquestRuleError('Голосование уже закрыто', 'DIPLOMACY_VOTE_NOT_PENDING');
+      if (!vote.electorate.includes(faction) || isParticipantEliminated(state, faction)) {
+        throw new ConquestRuleError('Участник не входит в действующий электорат', 'DIPLOMACY_VOTE_INELIGIBLE');
+      }
+      if (Object.prototype.hasOwnProperty.call(vote.ballots, faction)) {
+        throw new ConquestRuleError('Голос этого участника уже учтён', 'DIPLOMACY_VOTE_DUPLICATE');
+      }
+      castVictoryBallot(state.victory, faction, command.ballot, command.voteId);
     } else if (command.kind === 'proposeDiplomacy') {
       if (command.recipient === faction || !state.session.schedule.order.includes(command.recipient)) {
         throw new ConquestRuleError('Получатель не входит в другую сторону кампании', 'INVALID_COMMAND');
@@ -948,7 +1157,7 @@ export function executeConquestAction(input: unknown, payload: unknown, automate
         treasuryBefore = structuredClone(state.session.treasuries[faction]);
         turnForecast = getConquestColonyOutputForecast(state.session.galaxy, state.population, state.colonyOutput, faction,
           state.rules.colonyOutput, state.session.ships.filter(ship => ship.factionId === faction).length, effects,
-          state.environment, state.rules.buildings, treasuryBefore);
+          state.environment, state.rules.buildings, treasuryBefore, blockedScienceProjectIds(state));
         endTurnBudget = calculateColonyEndTurnBudget(state.session.treasuries[faction], turnForecast);
         if (!endTurnBudget.ok) throw new ConquestRuleError('Валовой доход превысит предел ресурсов; ход не завершён', 'RESOURCE_LIMIT');
       }
@@ -959,10 +1168,12 @@ export function executeConquestAction(input: unknown, payload: unknown, automate
       state.session = result.state;
       if (command.kind === 'endTurn') {
         const endingProjectIds = state.colonyOutput.projects.filter(project => project.factionId === faction).map(project => project.id);
+        const endingScienceProjectIds = new Set(state.colonyOutput.projects.filter(project =>
+          project.kind === 'science-victory' && project.factionId === faction).map(project => project.id));
         const output = advanceConquestColonyOutput(state.colonyOutput, parsedState.data.session.galaxy,
           parsedState.data.population, faction, state.rules.colonyOutput,
           parsedState.data.session.ships.filter(ship => ship.factionId === faction).length, effects, state.environment,
-          state.rules.buildings, treasuryBefore);
+          state.rules.buildings, treasuryBefore, blockedScienceProjectIds(parsedState.data));
         const coopBonus = Object.values(state.diplomacy.pairs).filter(pair => pair.participants.includes(faction))
           .reduce((sum, pair) => sum + grantCoopBonus(pair, faction, state.rules.diplomacy).bonus, 0);
         const research = forecastResearch(parsedState.data, faction, output.forecast, coopBonus);
@@ -981,10 +1192,23 @@ export function executeConquestAction(input: unknown, payload: unknown, automate
         frames = settleEncounters(state, command.expectedTurn);
         // Единая точка дипломатического раунда: endTurn последнего участника круга расписания.
         for (let round = roundBefore; round < state.session.schedule.round; round++) advanceMultiDiplomacyRound(state.diplomacy);
+        resolveVictoryVotes(state.victory, state.session.schedule.turn,
+          participant => isParticipantEliminated(state, participant));
         state.colonyOutput.projects = state.colonyOutput.projects.filter(project =>
           project.kind !== 'refit' || state.session.ships.some(ship => ship.id === project.shipId));
         const completedWorldProjectIds: number[] = [];
         for (const project of output.completedProjects) {
+          if (project.kind === 'science-victory') {
+            const current = state.colonyOutput.projects.find(item => item.id === project.id);
+            if (current?.kind === 'science-victory' && current.factionId === project.factionId &&
+              state.session.galaxy.systems.find(world => world.id === project.systemId)?.ownerId === project.factionId) {
+              state.colonyOutput.projects = state.colonyOutput.projects.filter(item => item.id !== project.id);
+              state.victory.completedArchives.push({ projectId: project.id, factionId: project.factionId,
+                systemId: project.systemId, completedTurn: command.expectedTurn });
+              completedWorldProjectIds.push(project.id);
+            }
+            continue;
+          }
           if (project.kind === 'refit') {
             const ship = state.session.ships.find(ship => ship.id === project.shipId && ship.systemId === project.systemId);
             if (ship && state.session.galaxy.systems.find(world => world.id === project.systemId)?.ownerId === project.factionId) {
@@ -1001,10 +1225,30 @@ export function executeConquestAction(input: unknown, payload: unknown, automate
             completedWorldProjectIds.push(project.id);
           }
         }
+        const expiredProjectIds: number[] = [];
+        state.colonyOutput.projects = state.colonyOutput.projects.filter(project => {
+          if (project.kind !== 'science-victory' || project.factionId !== faction ||
+            !endingScienceProjectIds.has(project.id)) return true;
+          if (project.deadlineRemaining <= 1) {
+            expiredProjectIds.push(project.id);
+            return false;
+          }
+          project.deadlineRemaining -= 1;
+          return true;
+        });
+        if (state.victory.enabled.includes('military')) {
+          for (const participant of state.session.schedule.order) {
+            if (!state.victory.militaryAchievements.some(achievement => achievement.factionId === participant) &&
+              state.victory.militaryTargets.every(systemId =>
+                state.session.galaxy.systems.find(system => system.id === systemId)?.ownerId === participant)) {
+              state.victory.militaryAchievements.push({ factionId: participant, completedTurn: command.expectedTurn });
+            }
+          }
+        }
         turnReceipt = {
           completedWorldProjectIds,
           cancelledWorldProjectIds: endingProjectIds.filter(id => !completedWorldProjectIds.includes(id) &&
-            !state.colonyOutput.projects.some(current => current.id === id)),
+            (!state.colonyOutput.projects.some(current => current.id === id) || expiredProjectIds.includes(id))),
           factionId: faction, turn: command.expectedTurn, population: output.forecast.population,
           populationIncome: output.forecast.income, miningMinerals,
           populationUpkeepCredits: output.forecast.upkeep.populationCredits,

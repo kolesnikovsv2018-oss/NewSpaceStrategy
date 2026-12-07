@@ -128,7 +128,7 @@ describe('Н17.2 расписание и авторизация', () => {
     expect(result.state.session.schedule.turn).toBe(afterHuman.session.schedule.turn + 1);
   });
 
-  it('generalizes the all-planets victory to the participant list', () => {
+  it('resolves fixed military targets for any participant after the completed endTurn', () => {
     let state = createConquest();
     // Все пригодные миры — player-01; исследования среды должны покрывать каждую колонию.
     for (const system of state.session.galaxy.systems) {
@@ -138,7 +138,9 @@ describe('Н17.2 расписание и авторизация', () => {
       state.surveys['player-01'][system.id] = 'habitable';
     }
     state = conquestSchema.parse(state);
-    expect(getConquestOutcome(state)).toEqual({ status: 'completed', winner: 'player-01', reason: 'all-planets' });
+    expect(getConquestOutcome(state)).toEqual({ status: 'ongoing' });
+    const resolved = endTurn(state, 'player-01');
+    expect(getConquestOutcome(resolved)).toEqual({ status: 'completed', winner: 'player-01', reason: 'military-targets' });
   });
 
   it('serves an own-view with the schedule turn and active participant', () => {

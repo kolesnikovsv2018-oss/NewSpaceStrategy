@@ -1,6 +1,5 @@
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { createConquest, getConquestView, type Conquest } from '../src/domain/conquest';
+import { conquestSchema, createConquest, getConquestView, type Conquest } from '../src/domain/conquest';
 import { executeConquestAiTurn, planConquestAction } from '../src/domain/conquestAi';
 import { hasColonizationAccess } from '../src/domain/campaignResearch';
 import { decodeConquestSave, encodeConquestSave } from '../src/utils/ConquestSaveManager';
@@ -31,11 +30,6 @@ function lateState(size: 40 | 256, faction: 'player-01' | 'player-02' = 'player-
 }
 function plan(state: Conquest) {
   return planConquestAction(getConquestView(state, activeOf(state)));
-}
-
-function paidCheckpoint(turn: 199 | 200): Conquest {
-  return decodeConquestSave(readFileSync(
-    `reports/2026-12-07/n17-4-pair-diplomacy/replays/40-41-current-ai-direct.before-${turn}.save.json`, 'utf8'));
 }
 
 describe('AI development under the existing turn budget', () => {
@@ -127,12 +121,17 @@ describe('AI development under the existing turn budget', () => {
     }
   });
 
-  it('continues the paid late packet identically after strict save/load without adding an endTurn', () => {
-    const state = paidCheckpoint(199), before = structuredClone(state);
-    const first = executeConquestAiTurn(state, 'player-01', state.session.schedule.turn);
+  it('continues a strict current-schema late packet after save/load without adding an endTurn', () => {
+    const state = lateState(40).state;
+    state.session.schedule = { order: state.session.schedule.order, activeIndex: 0,
+      turn: 199, revision: 198, round: 100 };
+    state.diplomacy.round = 99;
+    for (const pair of Object.values(state.diplomacy.pairs)) pair.round = 99;
+    const current = conquestSchema.parse(state), before = structuredClone(current);
+    const first = executeConquestAiTurn(current, 'player-01', current.session.schedule.turn);
     expect(first.ok).toBe(true);
-    expect(executeConquestAiTurn(decodeConquestSave(encodeConquestSave(state)), 'player-01', state.session.schedule.turn)).toEqual(first);
-    expect(state).toEqual(before);
+    expect(executeConquestAiTurn(decodeConquestSave(encodeConquestSave(current)), 'player-01', current.session.schedule.turn)).toEqual(first);
+    expect(current).toEqual(before);
     if (first.ok) expect(first.state.session.schedule.turn).toBe(200);
   });
 });

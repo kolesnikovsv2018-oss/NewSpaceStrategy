@@ -41,7 +41,7 @@ async function sourceFingerprint() {
 function position(state: Conquest) {
   const goals = getGalaxyDefinition(state.session.galaxy).systems.filter(world => world.habitable);
   return {
-    turn: state.session.schedule.turn, outcome: getConquestOutcome(state), victory: state.victory.kind,
+    turn: state.session.schedule.turn, outcome: getConquestOutcome(state), victory: [...state.victory.enabled],
     totalGoals: goals.length,
     neutralGoals: goals.filter(goal => state.session.galaxy.systems.find(world => world.id === goal.id)!.ownerId === null).length,
     participants: state.session.schedule.order.map(participantId => {

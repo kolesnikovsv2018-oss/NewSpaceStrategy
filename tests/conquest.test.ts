@@ -137,8 +137,13 @@ it('requires all habitable planets, not merely the enemy capital', () => {
     system.ownerId = 'player-01'; system.exploredBy.push('player-01');
     state.surveys['player-01'][system.id] = state.environment[system.id];
   }
-  expect(getConquestOutcome(conquestSchema.parse(state))).toEqual({ status: 'completed', winner: 'player-01', reason: 'all-planets' });
-  expect(executeConquestCommand(state, { kind: 'endTurn', factionId: 'player-01', expectedTurn: 1 }).ok).toBe(false);
+  expect(getConquestOutcome(conquestSchema.parse(state))).toEqual({ status: 'ongoing' });
+  const resolved = executeConquestCommand(state, { kind: 'endTurn', factionId: 'player-01', expectedTurn: 1 });
+  expect(resolved.ok && getConquestOutcome(resolved.state))
+    .toEqual({ status: 'completed', winner: 'player-01', reason: 'military-targets' });
+  expect(resolved.ok && executeConquestCommand(resolved.state, {
+    kind: 'endTurn', factionId: 'player-02', expectedTurn: 2
+  })).toMatchObject({ ok: false, code: 'CAMPAIGN_COMPLETED' });
 });
 it('rejects free remote exploration and locked library projects', () => {
   const state = createConquest();
@@ -250,7 +255,7 @@ it('validates before storage access and preserves previous bytes on write failur
   expect(manager.save(createConquest()).ok).toBe(false);
   expect(bytes).toBe(before);
   expect(manager.load().ok).toBe(true);
-  expect(() => decodeConquestSave(before.replace('"schemaVersion":20', '"schemaVersion":999'))).toThrow();
+  expect(() => decodeConquestSave(before.replace('"schemaVersion":21', '"schemaVersion":999'))).toThrow();
 });
 
 it('requires each saved battle report to describe exactly one two-participant pair', () => {
@@ -269,7 +274,7 @@ it('requires each saved battle report to describe exactly one two-participant pa
 it('accepts only the current conquest save and requires explicit battle policy', () => {
   const current = createConquest();
   const currentEnvelope = JSON.parse(encodeConquestSave(current));
-  expect(currentEnvelope).toMatchObject({ schemaVersion: 20, rulesVersion: 17,
+  expect(currentEnvelope).toMatchObject({ schemaVersion: 21, rulesVersion: 18,
     conquest: { encounterPolicy: 'conquest-encounters-v2', battlePolicy: 'campaign-v2', researchTree: { version: 11 } } });
   expect(decodeConquestSave(JSON.stringify(currentEnvelope))).toEqual(current);
   expect(() => conquestSchema.parse({ ...current, encounterPolicy: 'future-encounters' })).toThrow();

@@ -167,7 +167,7 @@ it.each(['player-01', 'player-02'] as const)('the real policy can win as %s agai
     state = result.state;
   }
   expect(state.session.production.lastOrderId).toBeGreaterThan(0);
-  expect(getConquestOutcome(state)).toEqual({ status: 'completed', winner, reason: 'all-planets' });
+  expect(getConquestOutcome(state)).toEqual({ status: 'completed', winner, reason: 'military-targets' });
 });
 
 it('rejects human commands for AI participants and AI commands for the human before any action', () => {

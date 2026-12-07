@@ -1,5 +1,6 @@
 import { createConquest, conquestSchema, executeConquestCommand, convertConquestToLocal, getConquestView,
   getConquestOutcome, type Conquest, type ConquestCommand, type ConquestResult, type ConquestView } from '../domain/conquest';
+import type { VictoryObjective } from '../domain/campaignVictory';
 import { buildConquestDesigns, executeConquestAiTurn } from '../domain/conquestAi';
 import { getDefaultResearchTree, getResearchAccess, isCampaignDesignAvailable, describeResearchEffect, getResearchProgress } from '../domain/campaignResearch';
 import { getColonyProductionQuote, getColonyProjectRefund, type Workforce } from '../domain/campaignOutput';
@@ -24,7 +25,7 @@ import { openShipyardModal, closeShipyardModal, isShipyardModalOpen } from '../u
 import { CampaignProjectPanel } from '../ui/CampaignProjectPanel';
 import { GalaxyMapWidget, type GalaxyMapState } from '../ui/GalaxyMapWidget';
 
-type Tab = 'research' | 'production' | 'fleet' | 'battles' | 'diplomacy';
+type Tab = 'research' | 'production' | 'fleet' | 'battles' | 'diplomacy' | 'victory';
 function productionTiming(view: ConquestView, systemId: SystemId): string {
   const forecast = view.colonyOutput.forecast.production.find(row => row.systemId === systemId);
   if (!forecast?.orderId) return 'нет заказа';
@@ -164,6 +165,22 @@ export class ConquestScene extends Phaser.Scene {
   private participantColor(id: ParticipantId | null): number {
     return id === null ? 0x8edfc1 : this.state.participants.find(participant => participant.id === id)?.color ?? 0x8edfc1;
   }
+  private outcomeLabel(outcome: ConquestView['outcome']): string {
+    if (outcome.status === 'ongoing') return '';
+    if (outcome.status === 'draw') return `Ничья: ${outcome.winners.map(id => this.participantName(id)).join(', ')}`;
+    const reason = outcome.reason === 'military-targets' ? 'военная цель'
+      : outcome.reason === 'science-final-project' ? 'Межзвёздный архив'
+        : outcome.reason === 'diplomatic-council' ? 'решение совета' : 'несколько целей';
+    return `Победа: ${this.participantName(outcome.winner)} · ${reason}`;
+  }
+  private compactOutcomeLabel(outcome: ConquestView['outcome']): string {
+    if (outcome.status === 'ongoing') return '';
+    if (outcome.status === 'draw') return `Ничья · ${outcome.winners.map(id => this.participantName(id)).join(', ')} · только просмотр`;
+    const reason = outcome.reason === 'military-targets' ? 'военная цель'
+      : outcome.reason === 'science-final-project' ? 'Межзвёздный архив'
+        : outcome.reason === 'diplomatic-council' ? 'решение совета' : 'несколько целей';
+    return `${this.participantName(outcome.winner)} · ${reason} · только просмотр`;
+  }
   private selectSystem(id: SystemId): void {
     this.selected = id;
     this.selectedShips = []; this.selectedGroup = undefined; this.page = 0;
@@ -219,7 +236,7 @@ export class ConquestScene extends Phaser.Scene {
           `Выпуск +${receipt.populationIncome.credits} кр./+${receipt.populationIncome.minerals} мин. · содержание ${receipt.populationUpkeepCredits} кр. · наука ${receipt.reserves.research.after}/${receipt.reserves.research.cap}`);
       }
       this.message = messages.join('; ');
-      if (getConquestOutcome(this.state).status === 'completed') { this.pauseAi(); this.phase = 'idle'; }
+      if (getConquestOutcome(this.state).status !== 'ongoing') { this.pauseAi(); this.phase = 'idle'; }
     } else this.message = this.isAiTurn() && getActiveParticipant(this.state.session.schedule) !== this.observer ? '' : result.message;
     this.render();
   }
@@ -313,7 +330,7 @@ export class ConquestScene extends Phaser.Scene {
       height: this.cameras.main.height,
       projects: view.projects,
       factionId,
-      readOnly: view.outcome.status === 'completed' || view.activeFactionId !== factionId ||
+      readOnly: view.outcome.status !== 'ongoing' || view.activeFactionId !== factionId ||
         (source.control.mode === 'campaign' && factionId !== source.control.human),
       hulls: access.hulls.map(id => ({ id, name: HULLS[id].name })),
       components: access.components,
@@ -362,6 +379,7 @@ export class ConquestScene extends Phaser.Scene {
     const treeLabel = text(this, content, 0, 92, `Дерево: ${this.shorten(tree.id, 28)}`, 16).setName('conquest-tree-choice');
     let worldCount = 40;
     let participantCount = MIN_PARTICIPANTS;
+    let enabledGoals: VictoryObjective[] = ['science', 'diplomacy', 'military'];
     let busy = false;
     const countLabel = text(this, content, 80, 135, `Миров: ${worldCount}`, 18).setName('conquest-world-count');
     const adjustCount = (delta: number) => {
@@ -384,7 +402,7 @@ export class ConquestScene extends Phaser.Scene {
     };
     button(this, content, 180, 216, '−', () => adjustParticipants(-1), 'conquest-participants-minus', 50);
     button(this, content, 240, 216, '+', () => adjustParticipants(1), 'conquest-participants-plus', 50);
-    const notice = text(this, content, 0, 300, '', 14, '#ffbb88').setWordWrapWidth(layout.width).setName('conquest-generation-error');
+    const notice = text(this, content, 0, 448, '', 14, '#ffbb88').setWordWrapWidth(layout.width).setName('conquest-generation-error');
     button(this, content, 0, 248, 'Дерево YAML / JSON', () => {
       if (busy || this.dialogToken !== token) return;
       this.importRequest = undefined;
@@ -407,6 +425,27 @@ export class ConquestScene extends Phaser.Scene {
       };
       input.click();
     }, 'conquest-import-tree');
+    text(this, content, 0, 282, 'Условия победы · первый достигший побеждает', 16);
+    const goalLabels: Record<VictoryObjective, string> = {
+      science: 'Научная', diplomacy: 'Дипломатическая', military: 'Военная'
+    };
+    const goalButtons = new Map<VictoryObjective, Phaser.GameObjects.Text>();
+    const refreshGoals = () => {
+      for (const [goal, item] of goalButtons) item.setText(`${enabledGoals.includes(goal) ? '✓' : '□'} ${goalLabels[goal]}`);
+    };
+    for (const [index, goal] of (['science', 'diplomacy', 'military'] as const).entries()) {
+      const item = button(this, content, 0, 316 + index * 42, goalLabels[goal], () => {
+        if (busy || this.dialogToken !== token) return;
+        if (enabledGoals.includes(goal)) {
+          if (enabledGoals.length === 1) { notice.setText('Оставьте включённой хотя бы одну цель победы.'); return; }
+          enabledGoals = enabledGoals.filter(item => item !== goal);
+        } else enabledGoals = [...(['science', 'diplomacy', 'military'] as const).filter(item =>
+          enabledGoals.includes(item) || item === goal)];
+        refreshGoals(); notice.setText('');
+      }, `conquest-goal-${goal}`, layout.width);
+      goalButtons.set(goal, item);
+    }
+    refreshGoals();
     const begin = async (ai: boolean) => {
       if (busy || this.disposed || this.state !== source || this.dialogToken !== token || !isShipyardModalOpen(this)) return;
       if (this.importRequest) { notice.setText('Дождитесь завершения импорта дерева.'); return; }
@@ -416,7 +455,7 @@ export class ConquestScene extends Phaser.Scene {
         const generated = generateBrowserGalaxy(worldCount, seed, participantCount);
         if (!generated.ok) { notice.setText(generated.message); return; }
         const candidate = createConquest(ai ? { mode: 'campaign', human: generated.map.participants[0].id, aiPolicy: 'conquest-v1' } : { mode: 'local' },
-          tree, seed, generated.map);
+          tree, seed, generated.map, enabledGoals);
         const saving = this.mapRepository.save(generated.map);
         const saved = saving instanceof Promise ? await saving : saving;
         if (this.disposed || this.state !== source || this.dialogToken !== token || !isShipyardModalOpen(this)) return;
@@ -428,10 +467,10 @@ export class ConquestScene extends Phaser.Scene {
         }
       } finally { busy = false; }
     };
-    button(this, content, 0, 440, 'Локальная партия', () => { void begin(false); }, 'conquest-new-local', layout.width);
-    button(this, content, 0, 492, 'Против компьютера', () => { void begin(true); }, 'conquest-new-ai', layout.width);
-    button(this, content, 0, 544, 'Отмена · ESC', () => modal.close(), 'conquest-new-cancel', layout.width);
-    text(this, content, 0, 610, 'Карта записывается до старта. Отмена не создаёт партию.', 14).setWordWrapWidth(layout.width);
+    button(this, content, 0, 478, 'Локальная партия', () => { void begin(false); }, 'conquest-new-local', layout.width);
+    button(this, content, 0, 530, 'Против компьютера', () => { void begin(true); }, 'conquest-new-ai', layout.width);
+    button(this, content, 0, 582, 'Отмена · ESC', () => modal.close(), 'conquest-new-cancel', layout.width);
+    text(this, content, 0, 632, 'Карта записывается до старта. Отмена не создаёт партию.', 14).setWordWrapWidth(layout.width);
   }
 
   private shorten(value: string, maximum = 45): string { return value.length > maximum ? `${value.slice(0, maximum - 1)}…` : value; }
@@ -483,15 +522,15 @@ export class ConquestScene extends Phaser.Scene {
     this.control(400, 20, 'Сохранить', () => this.save(), 'conquest-save');
     this.control(560, 20, 'Загрузить', () => this.requestLoad(), 'conquest-load');
     this.control(720, 20, 'Меню', () => this.escape(), 'conquest-menu');
-    this.control(870, 340, 'Справка', () => this.help(), 'conquest-help', true, 140);
+    this.control(570, 136, 'Справка', () => this.help(), 'conquest-help', true, 140);
     this.control(1080, 20, 'Выбрать мир', () => this.selectWorld(view), 'conquest-select-world', true, 170);
     if (this.state.control.mode === 'campaign') {
       this.control(880, 20, 'Ручное управление', () => this.confirm('Перейти к локальному управлению? Все стороны станут доступны для ручных ходов.',
         () => this.replace(convertConquestToLocal(this.state))), 'conquest-takeover', true, 190);
     }
     const outcome = view.outcome;
-    text(this, root, 24, 93, outcome.status === 'completed' ? `Победа: ${this.participantName(outcome.winner)}` :
-      `Ход ${view.turn} · ${this.participantName(view.activeFactionId)}`, 18, outcome.status === 'completed' ? '#8edfc1' : '#e5efef').setName('conquest-status');
+    text(this, root, 24, 93, outcome.status === 'ongoing' ? `Ход ${view.turn} · ${this.participantName(view.activeFactionId)}` :
+      this.outcomeLabel(outcome), 18, outcome.status === 'ongoing' ? '#e5efef' : '#8edfc1').setName('conquest-status');
     this.control(730, 84, `Наблюдение: ${this.participantName(this.observer)}`, () => {
       const order = this.state.session.schedule.order;
       this.observer = order[(order.indexOf(this.observer) + 1) % order.length];
@@ -526,17 +565,19 @@ export class ConquestScene extends Phaser.Scene {
     this.mapWidget = this.createMap(view, root, { x: 24, y: 188, width: 680, height: 130 }, 136,
       () => this.root === root && !this.projectPanel && !isShipyardModalOpen(this));
     this.control(370, 136, 'Развернуть карту', () => this.openMap(), 'conquest-open-map', true, 190);
-    const tabs: [Tab, string][] = [['research', 'Исследования'], ['production', 'Производство'], ['fleet', 'Корабли и группы'], ['battles', 'Бои'], ['diplomacy', 'Дипломатия']];
+    const tabs: [Tab, string][] = [['research', 'Исследования'], ['production', 'Производство'], ['fleet', 'Корабли и группы'],
+      ['battles', 'Бои'], ['diplomacy', 'Дипломатия'], ['victory', 'Победа']];
     tabs.forEach(([tab, label], index) => this.control(24 + index * 169, 340, label, () => {
       this.tab = tab; this.narrowSection = tab; this.page = 0;
       this.render();
-    }, `conquest-tab-${tab}`, true, 161));
+    }, `conquest-tab-${tab}`, true, index === 5 ? 145 : 161));
     this.control(1020, 340, 'Проекты кораблей', () => this.openProjectEditor(), 'conquest-projects', true, 220);
     if (this.tab === 'research') this.renderResearch(view, manual);
     if (this.tab === 'production') this.renderProduction(view, manual);
     if (this.tab === 'fleet') this.renderFleet(view, manual);
     if (this.tab === 'battles') this.renderBattles(view);
     if (this.tab === 'diplomacy') this.renderDiplomacy(view);
+    if (this.tab === 'victory') this.renderVictory(view, manual);
     text(this, root, 24, 675, this.message, 14, '#ffc08a').setWordWrapWidth(1210).setName('conquest-message');
   }
 
@@ -877,7 +918,7 @@ export class ConquestScene extends Phaser.Scene {
         ? 'пауза: нет промышленности' : `${Math.ceil((project.productionCost - project.productionProgress) / forecast.productionPoints)} своих ходов`;
       const title = project.kind === 'terraform' ? 'toxic→habitable' : project.kind === 'building'
         ? `здание ${view.buildings.find(def => def.id === project.buildingId)?.name ?? project.buildingId}`
-        : `refit ship#${project.shipId}`;
+        : project.kind === 'science-victory' ? 'Межзвёздный архив' : `refit ship#${project.shipId}`;
       items.push({ label: `#${project.id} ${title}: ${project.productionProgress}/${project.productionCost}, ${timing}. Отмена: ${refund.credits}/${refund.minerals}`,
         value: project.id });
     }
@@ -1072,6 +1113,131 @@ export class ConquestScene extends Phaser.Scene {
     return `Скорость ${capabilities.strategicSpeed} ед./свой ход · переход ≤${capabilities.maxJumpDistance}`;
   }
 
+  private renderVictory(view: ConquestView, manual: boolean): void {
+    const root = this.root!, victory = view.victory;
+    const objectiveNames: Record<VictoryObjective, string> = {
+      science: 'Научная', diplomacy: 'Дипломатическая', military: 'Военная'
+    };
+    text(this, root, 24, 385, `Цели партии · ${victory.enabled.map(goal => objectiveNames[goal]).join(' · ')}`, 17);
+    if (victory.enabled.includes('military')) {
+      text(this, root, 24, 414, `Военная: ${victory.military.controlled}/${victory.military.targets.length} исходных целей`, 15)
+        .setName('conquest-victory-military');
+    }
+    if (victory.enabled.includes('science')) {
+      const progress = victory.science.milestones.map(item => `${item.technologyId} ${item.completed ? '✓' : '·'}`).join(' · ');
+      text(this, root, 24, 442, `Рубежи: ${progress}`, 14).setName('conquest-victory-milestones');
+      const project = victory.science.project;
+      const labActive = project && view.colonyOutput.forecast.production.find(row => row.systemId === project.systemId)
+        ?.buildings.some(building => building.buildingId === 'science-lab' && building.active);
+      text(this, root, 24, 468, project
+        ? `Архив ${project.productionProgress}/${project.productionCost} · срок ${project.deadlineRemaining} своих ходов · ${labActive ? 'лаборатория активна' : 'ожидает активную лабораторию'}`
+        : victory.science.completed ? 'Межзвёздный архив завершён' : 'Финальный проект не начат', 14)
+        .setName('conquest-victory-science-project');
+      const selectedSystem = view.galaxy.systems.find(system => system.id === this.selected);
+      const selectedColony = selectedSystem?.visibility === 'explored' && selectedSystem.ownerId === this.observer;
+      const selectedLab = view.colonyOutput.forecast.production.find(row => row.systemId === this.selected)
+        ?.buildings.some(building => building.buildingId === 'science-lab' && building.active);
+      this.control(980, 457, 'Запустить архив', () => this.command({
+        kind: 'startScienceProject', systemId: this.selected
+      }), 'conquest-science-project-start', manual && !project && !victory.science.completed &&
+        victory.science.milestones.every(item => item.completed) && !!selectedColony && !!selectedLab, 235);
+      if (victory.publicProjects.length) {
+        text(this, root, 24, 494, `Публичные проекты: ${victory.publicProjects.map(item =>
+          `${this.participantName(item.factionId)} @ ${item.systemId}`).join(' · ')}`, 14)
+          .setName('conquest-victory-public-projects');
+      }
+    }
+    if (!victory.enabled.includes('diplomacy')) return;
+    const pending = victory.council.votes.find(vote => vote.status === 'pending');
+    const lastVote = pending ?? victory.council.votes.slice(-1)[0];
+    text(this, root, 24, 524, lastVote
+      ? `Совет #${lastVote.id}: ${lastVote.status} · кандидат ${this.participantName(lastVote.candidate)} · ` +
+        `${Object.values(lastVote.ballots).filter(ballot => ballot === 'yes').length} за / ` +
+        `${Object.values(lastVote.ballots).filter(ballot => ballot === 'no').length} против / ` +
+        `${Object.values(lastVote.ballots).filter(ballot => ballot === 'abstain').length} воздержались`
+      : 'Совет: голосование ещё не созывалось', 14).setName('conquest-victory-council');
+    if (pending) {
+      const canVote = manual && victory.canCastVote && pending.electorate.includes(this.observer) &&
+        !Object.prototype.hasOwnProperty.call(pending.ballots, this.observer);
+      for (const [index, ballot] of (['yes', 'no', 'abstain'] as const).entries()) {
+        const label = ballot === 'yes' ? 'За' : ballot === 'no' ? 'Против' : 'Воздержаться';
+        this.control(24 + index * 190, 563, label, () => this.command({
+          kind: 'castVictoryVote', voteId: pending.id, ballot
+        }), `conquest-vote-${ballot}`, canVote, 178);
+      }
+      text(this, root, 610, 571, `Срок: до хода ${pending.deadlineTurn}`, 14);
+    } else if (victory.canConveneCouncil) {
+      this.control(24, 563, 'Созвать совет', () => chooseItem(this, 'Кандидат в победители',
+        victory.eligibleCandidates.map(id => ({ label: this.participantName(id), value: id })), candidate => {
+          if (!this.disposed && this.state === source) this.command({ kind: 'startVictoryVote', candidate });
+        }), 'conquest-vote-convene', manual, 210);
+      const source = this.state;
+      text(this, root, 250, 571, 'Нужен контакт со всеми действующими участниками; порог — 2/3 электората.', 14);
+    } else {
+      text(this, root, 24, 563, 'Созыв доступен после контакта со всеми действующими участниками и завершения текущего голосования.', 14);
+    }
+  }
+
+  private renderNarrowVictory(view: ConquestView, manual: boolean, width: number): void {
+    const root = this.root!, victory = view.victory;
+    const label = (y: number, value: string, name?: string) =>
+      text(this, root, 12, y, value, 14).setWordWrapWidth(width, true).setName(name ?? '');
+    label(236, `Цели: ${victory.enabled.join(' · ')}`, 'conquest-victory-objectives');
+    if (victory.enabled.includes('military')) {
+      label(278, `Военная: ${victory.military.controlled}/${victory.military.targets.length} исходных миров`,
+        'conquest-victory-military');
+    }
+    if (victory.enabled.includes('science')) {
+      label(320, `Рубежи: ${victory.science.milestones.map(item =>
+        `${item.technologyId} ${item.completed ? '✓' : '·'}`).join(' · ')}`, 'conquest-victory-milestones');
+      const project = victory.science.project;
+      label(362, project
+        ? `Архив: ${project.productionProgress}/${project.productionCost} · ${project.deadlineRemaining} ходов · ${project.systemId}`
+        : victory.science.completed ? 'Межзвёздный архив завершён' : 'Межзвёздный архив не начат',
+      'conquest-victory-science-project');
+      const selectedSystem = view.galaxy.systems.find(system => system.id === this.selected);
+      const selectedColony = selectedSystem?.visibility === 'explored' && selectedSystem.ownerId === this.observer;
+      const selectedLab = view.colonyOutput.forecast.production.find(row => row.systemId === this.selected)
+        ?.buildings.some(building => building.buildingId === 'science-lab' && building.active);
+      this.control(12, 408, 'Запустить научный архив', () => this.command({
+        kind: 'startScienceProject', systemId: this.selected
+      }), 'conquest-science-project-start', manual && !project && !victory.science.completed &&
+        victory.science.milestones.every(item => item.completed) && !!selectedColony && !!selectedLab, width);
+    }
+    if (victory.enabled.includes('diplomacy')) {
+      const pending = victory.council.votes.find(vote => vote.status === 'pending');
+      const lastVote = pending ?? victory.council.votes.slice(-1)[0];
+      label(462, lastVote
+        ? `Совет #${lastVote.id}: ${lastVote.status} · кандидат ${this.participantName(lastVote.candidate)} · ` +
+          `${Object.values(lastVote.ballots).filter(ballot => ballot === 'yes').length} за / ` +
+          `${Object.values(lastVote.ballots).filter(ballot => ballot === 'no').length} против`
+        : 'Совет: голосование ещё не созывалось', 'conquest-victory-council');
+      if (pending) {
+        const canVote = manual && victory.canCastVote && pending.electorate.includes(this.observer) &&
+          !Object.prototype.hasOwnProperty.call(pending.ballots, this.observer);
+        for (const [index, ballot] of (['yes', 'no', 'abstain'] as const).entries()) {
+          const caption = ballot === 'yes' ? 'За' : ballot === 'no' ? 'Против' : 'Воздержаться';
+          this.control(12 + index * (width / 3), 514, caption, () => this.command({
+            kind: 'castVictoryVote', voteId: pending.id, ballot
+          }), `conquest-vote-${ballot}`, canVote, width / 3 - 6);
+        }
+        label(568, `Срок: полный круг до хода ${pending.deadlineTurn}`);
+      } else if (victory.canConveneCouncil) {
+        this.control(12, 514, 'Созвать совет', () => {
+          const source = this.state;
+          chooseItem(this, 'Кандидат в победители',
+            victory.eligibleCandidates.map(id => ({ label: this.participantName(id), value: id })), candidate => {
+              if (!this.disposed && this.state === source) this.command({ kind: 'startVictoryVote', candidate });
+            });
+        }, 'conquest-vote-convene', manual, width);
+      } else label(514, 'Контакт со всеми действующими участниками обязателен.');
+    }
+    if (victory.enabled.includes('science') && victory.publicProjects.length) {
+      label(620, `Публичные проекты: ${victory.publicProjects.map(item =>
+        `${this.participantName(item.factionId)} @ ${item.systemId}`).join(' · ')}`, 'conquest-victory-public-projects');
+    }
+  }
+
   private renderNarrow(): void {
     const root = this.root!, width = this.cameras.main.width - 24;
     const label = (y: number, value: string, name?: string, color = '#c8d9ed') =>
@@ -1090,8 +1256,9 @@ export class ConquestScene extends Phaser.Scene {
     const view = getConquestView(this.state, this.observer);
     const manual = view.outcome.status === 'ongoing' && view.activeFactionId === this.observer && !this.ticket &&
       this.phase !== 'running' && !(this.state.control.mode === 'campaign' && this.observer !== this.state.control.human);
-    fitText(label(12, view.outcome.status === 'completed' ? `Победа: ${this.participantName(view.outcome.winner)} · только просмотр` :
-      `Ход ${view.turn} · ${this.participantName(view.activeFactionId)}${this.isObservedAiTurn() ? ` · AI: ${this.phase}` : ''}`,
+    fitText(label(12, view.outcome.status === 'ongoing' ?
+      `Ход ${view.turn} · ${this.participantName(view.activeFactionId)}${this.isObservedAiTurn() ? ` · AI: ${this.phase}` : ''}` :
+      this.compactOutcomeLabel(view.outcome),
       'conquest-status'), width);
     label(44, `Кредиты ${view.treasury.credits} · Минералы ${view.treasury.minerals}`);
     const half = (width - 8) / 2;
@@ -1099,15 +1266,17 @@ export class ConquestScene extends Phaser.Scene {
     this.control(12, 72, 'Завершить ход', () => this.command({ kind: 'endTurn' }), 'conquest-end', manual, topThird);
     this.control(12 + topThird + 4, 72, 'Справка', () => this.help(), 'conquest-help', true, topThird);
     this.control(12 + 2 * (topThird + 4), 72, 'Дипломатия', () => this.openDiplomacy(view), 'conquest-dip-dialog', true, topThird);
-    const tabs = [['map', 'Мир'], ['research', 'Наука'], ['production', 'Заказы'], ['fleet', 'Корабли'], ['battles', 'Бои'], ['actions', 'Партия']] as const;
-    const third = (width - 16) / 3;
-    tabs.forEach(([tab, title], index) => this.control(12 + (index % 3) * (third + 8), 124 + Math.floor(index / 3) * 52, title, () => {
+    const tabs = [['map', 'Мир'], ['research', 'Наука'], ['production', 'Заказы'], ['fleet', 'Корабли'],
+      ['battles', 'Бои'], ['actions', 'Партия'], ['victory', 'Победа']] as const;
+    const columns = 4, tabGap = 6, tabWidth = (width - tabGap * (columns - 1)) / columns;
+    tabs.forEach(([tab, title], index) => this.control(12 + (index % columns) * (tabWidth + tabGap),
+      124 + Math.floor(index / columns) * 52, title, () => {
       if (tab !== 'map' && tab !== 'actions') {
         this.tab = tab;
       }
       this.page = 0;
       this.narrowSection = tab; this.render();
-    }, `conquest-tab-${tab}`, true, third));
+    }, `conquest-tab-${tab}`, true, tabWidth));
     const selected = view.galaxy.systems.find(system => system.id === this.selected)!;
     if (this.narrowSection === 'map') {
       label(240, `${this.shorten(selected.name, 24)} · ${selected.visibility === 'unknown' ? 'нет наблюдения' :
@@ -1231,6 +1400,7 @@ export class ConquestScene extends Phaser.Scene {
         this.narrowPager(records.length, 652);
       }
     } else if (this.narrowSection === 'fleet') this.renderNarrowFleet(view, manual);
+    else if (this.narrowSection === 'victory') this.renderNarrowVictory(view, manual, width);
     else {
       this.normalizePage(view.battles.length, 1);
       const battle = [...view.battles].reverse()[this.page];

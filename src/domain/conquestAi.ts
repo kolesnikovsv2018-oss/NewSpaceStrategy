@@ -17,6 +17,7 @@ import { getWorldDistance, isWorldInRange, createStrategicEquipment, getTravelCa
 import { createColonizerDesign } from './civilianPresets';
 import { MAX_CAMPAIGN_SHIPS } from './campaignShips';
 import { MAX_FLEET_SHIPS } from './campaignFleets';
+import { SCIENCE_VICTORY_MILESTONES } from './campaignVictory';
 
 function getAiStrategicEquipment(research: ResearchState, tree: ResearchTree, improved: boolean): StrategicEquipment {
   const equipment = createStrategicEquipment();
@@ -247,7 +248,9 @@ function selectConquestMission(view: ConquestView, ship: AiShip, reachable: read
   const committed = (world: AiWorld) => view.ships.filter(candidate => candidate.transit?.destinationId === world.id).length;
   const combatCommitted = (world: AiWorld) => arrivals.filter(candidate => candidate.transit!.destinationId === world.id).length;
   const enemies = (world: AiWorld) => view.enemies.filter(enemy => enemy.systemId === world.id).length;
-  const rank = (world: AiWorld) => world.visibility === 'explored' && world.ownerId === faction ? 0
+  const projectTarget = (world: AiWorld) => view.victory.publicProjects.some(project =>
+    project.factionId !== faction && project.systemId === world.id);
+  const rank = (world: AiWorld) => projectTarget(world) ? -1 : world.visibility === 'explored' && world.ownerId === faction ? 0
     : enemies(world) > combatCommitted(world) ? 1 : committed(world) ? 3 : 2;
   const candidates = targets.filter(world => reachable.some(candidate => candidate.id === world.id));
   const target = candidates.sort((left, right) =>
@@ -293,6 +296,14 @@ export function planConquestAction(view: ConquestView): ConquestCommand {
     }
     return { ...fields, kind: 'declineDiplomacy', counterpart: diplomacy.counterpart, proposalId: proposal.id };
   }
+  const pendingVote = view.victory.council.votes.find(vote => vote.status === 'pending');
+  if (pendingVote && view.victory.canCastVote && pendingVote.electorate.includes(factionId) &&
+    !Object.prototype.hasOwnProperty.call(pendingVote.ballots, factionId)) {
+    const threat = view.victory.publicProjects.some(project => project.factionId === pendingVote.candidate &&
+      project.factionId !== factionId);
+    const ballot = pendingVote.candidate === factionId ? 'yes' : threat ? 'no' : 'abstain';
+    return { ...fields, kind: 'castVictoryVote', voteId: pendingVote.id, ballot };
+  }
   // Н16: входящие предложения обрабатываются выше по score; проактивные инициативы
   // (coop) перенесены в хвост планировщика — они не должны перехватывать ход у
   // операционных задач (спасение, deploy, бои, производство).
@@ -331,20 +342,39 @@ export function planConquestAction(view: ConquestView): ConquestCommand {
   }
   const survey = view.galaxy.systems.filter(system => system.visibility === 'explored' && !system.ownerId &&
     !Object.prototype.hasOwnProperty.call(view.environmentKnowledge, system.id) &&
-    !view.enemies.some(enemy => enemy.systemId === system.id)).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)[0];
+    !view.enemies.some(enemy => enemy.systemId === system.id)).sort((a, b) =>
+    Number(view.victory.military.targets.includes(b.id)) - Number(view.victory.military.targets.includes(a.id)) ||
+    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0];
   if (survey && afford(view.surveyCost.credits, view.surveyCost.minerals)) {
     return { ...fields, kind: 'survey', systemId: survey.id };
   }
-  if (!view.research.activeId && colonies.length) {
+  if (colonies.length) {
     const candidates = view.researchTree.nodes.filter(item => !view.research.completed.includes(item.id) &&
       item.prerequisites.every(id => view.research.completed.includes(id)));
+    const milestone = view.victory.enabled.includes('science') && !view.victory.science.completed &&
+      !view.victory.science.project
+      ? SCIENCE_VICTORY_MILESTONES.find(id => !view.research.completed.includes(id)) : undefined;
+    const requiredResearch = new Set<string>();
+    const addPrerequisites = (id: string) => {
+      if (requiredResearch.has(id)) return;
+      requiredResearch.add(id);
+      const node = view.researchTree.nodes.find(item => item.id === id);
+      for (const prerequisite of node?.prerequisites ?? []) {
+        if (!view.research.completed.includes(prerequisite)) addPrerequisites(prerequisite);
+      }
+    };
+    if (milestone) addPrerequisites(milestone);
     const node = candidates.sort((a, b) => {
+      if (requiredResearch.has(a.id) !== requiredResearch.has(b.id)) return Number(requiredResearch.has(b.id)) -
+        Number(requiredResearch.has(a.id));
       const aCost = a.researchCost - getResearchProgress(view.research, a.id);
       const bCost = b.researchCost - getResearchProgress(view.research, b.id);
       const rank = getConquestResearchUtility(view, b) * aCost - getConquestResearchUtility(view, a) * bCost;
       return rank || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
     })[0];
-    if (node) return { ...fields, kind: 'research', technologyId: node.id };
+    if (node && (!view.research.activeId || milestone && !requiredResearch.has(view.research.activeId))) {
+      return { ...fields, kind: 'research', technologyId: node.id };
+    }
   }
   const rally = selectConquestRally(view);
   const ships = rally ? [...view.ships].sort((left, right) =>
@@ -393,6 +423,8 @@ export function planConquestAction(view: ConquestView): ConquestCommand {
     const colonizationPriority = (world: AiWorld) => {
       const type = Object.prototype.hasOwnProperty.call(view.environmentKnowledge, world.id) ? view.environmentKnowledge[world.id] : undefined;
       if (type && !hasColonizationAccess(type, view.research, view.researchTree)) return 4;
+      if (view.victory.enabled.includes('military') && view.victory.military.targets.includes(world.id) &&
+        world.visibility === 'explored' && world.ownerId === null) return -1;
       return world.visibility === 'explored' ? 0 : !type && !view.knownSystems.includes(world.id) ? 1 : type ? 2 : 3;
     };
     const reachable = view.galaxy.systems.filter(system => getFleetTravelQuotes(distance(system.id),
@@ -499,6 +531,13 @@ export function planConquestAction(view: ConquestView): ConquestCommand {
   if (terraform?.quote.ok && afford(terraform.quote.cost.credits + 5, terraform.quote.cost.minerals)) {
     return { ...fields, kind: 'startTerraform', systemId: terraform.systemId };
   }
+  const scienceNeedsLab = view.victory.enabled.includes('science') && !view.victory.science.completed &&
+    !view.victory.science.project &&
+    view.victory.science.milestones.every(item => item.completed) &&
+    !colonies.some(colony => view.colonyOutput.forecast.production.find(row => row.systemId === colony.id)
+      ?.buildings.some(building => building.buildingId === 'science-lab') ||
+      view.workProjects.some(project => project.kind === 'building' && project.systemId === colony.id &&
+        project.buildingId === 'science-lab'));
   const buildingCandidate = colonies.flatMap(colony => {
     const row = view.colonyOutput.forecast.production.find(item => item.systemId === colony.id);
     if (!row) return [];
@@ -516,10 +555,24 @@ export function planConquestAction(view: ConquestView): ConquestCommand {
       !pending.some(project => project.kind === 'building' && project.buildingId === def.id) &&
       afford(def.cost.credits + 5, def.cost.minerals))
       .map(def => ({ colony, def }));
-  }).sort((left, right) => left.def.productionCost - right.def.productionCost ||
+  }).sort((left, right) => (scienceNeedsLab
+    ? Number(right.def.id === 'science-lab') - Number(left.def.id === 'science-lab') : 0) ||
+    left.def.productionCost - right.def.productionCost ||
     (left.def.id < right.def.id ? -1 : left.def.id > right.def.id ? 1 : 0))[0];
   if (buildingCandidate) {
     return { ...fields, kind: 'startBuilding', systemId: buildingCandidate.colony.id, buildingId: buildingCandidate.def.id };
+  }
+  if (view.victory.enabled.includes('science') && !view.victory.science.completed &&
+    !view.victory.science.project && view.victory.science.milestones.every(item => item.completed)) {
+    const lab = colonies.find(colony => view.colonyOutput.forecast.production.find(row => row.systemId === colony.id)
+      ?.buildings.some(building => building.buildingId === 'science-lab' && building.active));
+    if (lab && afford(900, 450)) {
+      return { ...fields, kind: 'startScienceProject', systemId: lab.id };
+    }
+  }
+  if (view.victory.canConveneCouncil && !view.victory.council.votes.some(vote =>
+    vote.convenor === factionId && vote.candidate === factionId && vote.status !== 'cancelled')) {
+    return { ...fields, kind: 'startVictoryVote', candidate: factionId };
   }
   // Н16: проактивное сотрудничество — только когда нет операционных задач: инициатива
   // не перехватывает ход у спасательных/наступательных миссий. Перемирие AI сам не
@@ -540,7 +593,7 @@ export function executeConquestAiTurn(input: unknown, factionInput: unknown, exp
     // campaign человек-сторона AI недоступна; в local helper сохранён для любой активной стороны.
     if (expectedTurn !== state.session.schedule.turn || faction !== getActiveParticipant(state.session.schedule) ||
       (state.control.mode === 'campaign' && faction === state.control.human) ||
-      getConquestOutcome(state).status === 'completed') {
+      getConquestOutcome(state).status !== 'ongoing') {
       return { ok: false, code: 'CONTROLLER_FORBIDDEN', message: 'AI-ход недоступен' };
     }
     let frames: BattleFrame[] | undefined;
@@ -554,7 +607,7 @@ export function executeConquestAiTurn(input: unknown, factionInput: unknown, exp
       notices.push(...result.notices ?? []);
       workforceAdjustments.push(...result.workforceAdjustments ?? []);
       frames = result.frames ?? frames;
-      if (command.kind === 'endTurn' || getConquestOutcome(state).status === 'completed') return { ...result, ...(frames ? { frames } : {}),
+      if (command.kind === 'endTurn' || getConquestOutcome(state).status !== 'ongoing') return { ...result, ...(frames ? { frames } : {}),
         ...(notices.length ? { notices } : {}), ...(workforceAdjustments.length ? { workforceAdjustments } : {}) };
     }
     return { ok: false, code: 'RULE_REJECTED', message: 'Превышен бюджет AI-хода' };

@@ -232,6 +232,6 @@ it('AI measures own marginal utility and gives no invented gain at capacity or r
   state.colonyOutput.assignments.sol = { industry: 4000, research: 1000, culture: 0 };
   complete(state, ['engineering', 'applied', 'support', 'ordnance', 'capital']);
   expect(planConquestAction(getConquestView(state, 'player-01'))).toMatchObject({
-    kind: 'research', technologyId: 'tactical-propulsion'
+    kind: 'research', technologyId: 'scientific-method'
   });
 });

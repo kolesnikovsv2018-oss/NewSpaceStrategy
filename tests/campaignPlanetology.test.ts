@@ -184,8 +184,14 @@ it('allows a diagnostic runtime improvement of initial barren without changing t
     if (!world.exploredBy.includes('player-01')) world.exploredBy.push('player-01');
     checked.surveys['player-01'][world.id] = checked.environment[world.id];
   }
-  expect(getConquestOutcome(conquestSchema.parse(checked))).toEqual({ status: 'completed', winner: 'player-01', reason: 'all-planets' });
-  const restored = decodeConquestSave(encodeConquestSave(checked));
+  const completed = executeConquestCommand(checked, {
+    kind: 'endTurn', factionId: 'player-01', expectedTurn: checked.session.schedule.turn
+  });
+  expect(completed.ok && getConquestOutcome(completed.state)).toEqual({
+    status: 'completed', winner: 'player-01', reason: 'military-targets'
+  });
+  if (!completed.ok) throw new Error(completed.message);
+  const restored = decodeConquestSave(encodeConquestSave(completed.state));
   expect(restored.environment[barren]).toBe('habitable');
   expect(restored.session.galaxy.map!.worlds.find(world => world.id === barren)?.type).toBe('barren');
 });

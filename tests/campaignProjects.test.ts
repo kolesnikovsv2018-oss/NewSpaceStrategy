@@ -166,6 +166,7 @@ describe('campaign-owned project contract', () => {
       }
     }
     expect(getConquestView(state, 'player-01').projects).toHaveLength(1);
+    state = apply(state, { kind: 'endTurn' });
     reject(state, { kind: 'deleteProject', projectId: 1 }, 'CAMPAIGN_COMPLETED');
   });
 
@@ -195,7 +196,7 @@ describe('campaign-owned project contract', () => {
     reject(state, { kind: 'replaceProject', projectId: 1, design: createDesign('battleship') }, 'INVALID_DESIGN');
     expect(decodeConquestSave(encodeConquestSave(state))).toEqual(accepted);
     const envelope = JSON.parse(encodeConquestSave(state));
-    expect(envelope.schemaVersion).toBe(20);
+    expect(envelope.schemaVersion).toBe(21);
     expect(() => decodeConquestSave(JSON.stringify({ ...envelope, schemaVersion: 5 }))).toThrow();
   });
 

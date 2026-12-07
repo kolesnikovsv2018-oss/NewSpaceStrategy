@@ -69,10 +69,14 @@ describe('AI offensive missions', () => {
     'completes the paid 6-world horizon with battles and accepted commands $id', input => {
     // Н15: чекпоинты Д14/Д15 (save16/tree10) нечитаемы актуальным форматом 17/14 без миграций;
     // свойство проверяется свежим прогоном той же paid-матрицы.
-    const run = runBaseline(input);
+    const initial = createBaselineStart(input).state;
+    initial.victory.enabled = ['military'];
+    const run = runBaseline(input, { state: conquestSchema.parse(initial), turnsExecuted: 0 });
     expect(run.status).toBe('completed');
     expect(run.turnsExecuted).toBeLessThanOrEqual(200);
-    expect(run.battles.length).toBeGreaterThan(0);
+    expect(run.battles.length, JSON.stringify({ outcome: run.outcome, turnsExecuted: run.turnsExecuted,
+      targets: run.finalState.victory.militaryTargets, achievements: run.finalState.victory.militaryAchievements,
+      council: run.finalState.victory.council })).toBeGreaterThan(0);
     expect(run.commands.every(record => record.result === 'accepted')).toBe(true);
   }, 60000);
 

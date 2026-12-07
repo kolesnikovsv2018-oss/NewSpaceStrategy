@@ -892,6 +892,21 @@ it('starts only after saving the selected generated map and exposes the 2..8 par
   test.events.emit('shutdown');
 });
 
+it('lets a new campaign choose one or more victory goals and requires at least one', () => {
+  const test = fixture(new Map(), false);
+  expect(test.find('conquest-goal-science').text).toBe('✓ Научная');
+  expect(test.find('conquest-goal-diplomacy').text).toBe('✓ Дипломатическая');
+  expect(test.find('conquest-goal-military').text).toBe('✓ Военная');
+  test.click('conquest-goal-science');
+  test.click('conquest-goal-diplomacy');
+  test.click('conquest-goal-military');
+  expect(test.find('conquest-generation-error').text).toContain('хотя бы одну цель');
+  vi.spyOn(browserGenerator, 'createGalaxySeed').mockReturnValue(12345);
+  test.click('conquest-new-local');
+  expect(test.owner.state.victory.enabled).toEqual(['military']);
+  test.events.emit('shutdown');
+});
+
 it('bounds world count and cancel never generates or writes', () => {
   const test = fixture();
   const before = structuredClone(test.owner.state);
@@ -1161,11 +1176,15 @@ it('completed campaigns remain readonly while save and inspection stay available
     system.ownerId = 'player-01'; if (!system.exploredBy.includes('player-01')) system.exploredBy.push('player-01');
     completed.surveys['player-01'][system.id] = completed.environment[system.id];
   }
-  test.owner.replace(completed);
+  const resolved = executeConquestCommand(completed, {
+    kind: 'endTurn', factionId: 'player-01', expectedTurn: completed.session.schedule.turn
+  });
+  if (!resolved.ok) throw new Error(resolved.message);
+  test.owner.replace(resolved.state);
   expect(test.find('conquest-end').input.enabled).toBe(false);
   expect(test.find('conquest-ai').input.enabled).toBe(false);
   test.click('conquest-tab-fleet'); test.click('conquest-save'); test.click('conquest-confirm');
-  expect(test.owner.state).toEqual(completed);
+  expect(test.owner.state).toEqual(resolved.state);
   expect(test.write).toHaveBeenCalledTimes(1);
 });
 
@@ -1363,12 +1382,16 @@ it('mobile help pauses AI and completed controls stay readonly with inspection a
     system.ownerId = 'player-01'; if (!system.exploredBy.includes('player-01')) system.exploredBy.push('player-01');
     completed.surveys['player-01'][system.id] = completed.environment[system.id];
   }
-  test.owner.replace(completed);
+  const resolved = executeConquestCommand(completed, {
+    kind: 'endTurn', factionId: 'player-01', expectedTurn: completed.session.schedule.turn
+  });
+  if (!resolved.ok) throw new Error(resolved.message);
+  test.owner.replace(resolved.state);
   expect(test.find('conquest-status').text).toContain('только просмотр');
   expect(test.find('conquest-end').input.enabled).toBe(false);
   expect(test.find('conquest-colonize').input.enabled).toBe(false);
   test.click('conquest-tab-actions'); test.click('conquest-save'); test.click('conquest-confirm');
-  expect(test.owner.state).toEqual(completed);
+  expect(test.owner.state).toEqual(resolved.state);
   test.events.emit('shutdown');
 });
 

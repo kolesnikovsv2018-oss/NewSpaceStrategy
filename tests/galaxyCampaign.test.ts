@@ -186,17 +186,17 @@ describe('generated campaign snapshots', () => {
 
   it.each(['player-01', 'player-02'] as const)('reaches a legitimate %s victory on a generated galaxy through the real AI', faction => {
     const snapshot = map(6, faction === 'player-01' ? 51 : 52);
-    let state = createConquest(undefined, undefined, snapshot.seed, snapshot);
+    let state = createConquest(undefined, undefined, snapshot.seed, snapshot, ['military']);
     for (let step = 0; step < 600 && getConquestOutcome(state).status === 'ongoing'; step++) {
       const active = activeOf(state);
       if (active === faction) {
         const result = executeConquestAiTurn(state, faction, state.session.schedule.turn);
-        if (!result.ok) throw new Error(`turn ${state.session.schedule.turn}: ${result.message}`);
+        if (!result.ok) throw new Error(`turn ${state.session.schedule.turn}: ${result.code} ${result.message}`);
         state = result.state;
       } else state = command(state, { kind: 'endTurn' });
       if (step % 20 === 0) state = decodeConquestSave(encodeConquestSave(state));
     }
-    expect(getConquestOutcome(state)).toEqual({ status: 'completed', winner: faction, reason: 'all-planets' });
+    expect(getConquestOutcome(state)).toEqual({ status: 'completed', winner: faction, reason: 'military-targets' });
     expect(state.session.galaxy.systems.every(system => system.ownerId === faction)).toBe(true);
     expect(state.session.galaxy.map).toEqual(snapshot);
     expect(executeConquestCommand(state, { kind: 'endTurn', factionId: activeOf(state),
@@ -204,7 +204,7 @@ describe('generated campaign snapshots', () => {
   });
 
   it('uses every habitable world, not six IDs or the enemy capital alone, for the victory denominator', () => {
-    const state = createConquest(undefined, undefined, 12345, map());
+    const state = createConquest(undefined, undefined, 12345, map(), ['military']);
     for (const system of state.session.galaxy.systems) {
       const habitable = state.session.galaxy.map!.worlds.find(world => world.id === system.id)!.type === 'habitable';
       if (habitable || state.environment[system.id] === 'toxic') {
@@ -214,11 +214,13 @@ describe('generated campaign snapshots', () => {
     }
     const checked = conquestSchema.parse(state);
     expect(getConquestView(checked, 'player-01').totalHabitableWorlds).toBe(10);
-    expect(getConquestOutcome(checked).status).toBe('completed');
-    const target = checked.session.galaxy.systems.find(system => getGalaxyDefinition(checked.session.galaxy).systems
-      .some(definition => definition.id === system.id && definition.habitable))!;
-    target.ownerId = null;
+    expect(getConquestView(checked, 'player-01').victory.military.targets).toHaveLength(
+      checked.victory.militaryTargets.length);
     expect(getConquestOutcome(checked).status).toBe('ongoing');
+    const resolution = executeConquestCommand(checked, { kind: 'endTurn', factionId: activeOf(checked),
+      expectedTurn: checked.session.schedule.turn });
+    if (!resolution.ok) throw new Error(`${resolution.code}: ${resolution.message}`);
+    expect(getConquestOutcome(resolution.state).status).toBe('completed');
   });
 
   it('diagnostic battles use the same open-field geometry and result irrespective of galaxy coordinates', () => {

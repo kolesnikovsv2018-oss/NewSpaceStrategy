@@ -127,7 +127,7 @@ describe('Conquest baseline', () => {
     const run = runBaseline(options);
     const verification = verifyBaseline(run);
     expect(verification).toEqual({ repeat: 'passed', roundTrip: run.checkpoint ? 'passed' : 'no-checkpoint-before-stop' });
-    expect(run.versions).toEqual({ baseline: 14, save: 20, rules: 17, tree: 11, tacticalRules: 'design-combat-v1', battlePolicy: 'campaign-v2' });
+    expect(run.versions).toEqual({ baseline: 14, save: 21, rules: 18, tree: 11, tacticalRules: 'design-combat-v1', battlePolicy: 'campaign-v2' });
     expect(run.map.seed).toBe(options.mapSeed);
     expect(run.finalState.seed).toBe(options.campaignSeed);
     expect(run.status).not.toBe('executor-error');
